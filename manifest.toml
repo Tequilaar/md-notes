@@ -1,0 +1,10 @@
+# 工作台接入清单，格式见 ~/Projects/tools/README.md 的“manifest.toml 格式（v1）”。本工具不依赖工作台，单独也能用。
+id = "md-notes"
+title = "MD 批注"
+icon = "book"
+description = "打开任意 MD 文件：像 Word 一样选字批注、贴图、改正文；Claude 和 Codex 提的修改先问过你才写进去"
+status_command = ["mdnote", "status", "--json"]          # 首页卡片：最近的文件、每个有几处等你看
+open_command = ["mdnote", "open"]
+refresh_seconds = 300
+app_url = "http://127.0.0.1:8802/"
+launch_command = ["mdnote", "open", "--no-browser"]       # 服务没在跑就先叫起「MD 批注」

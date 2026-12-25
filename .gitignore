@@ -1,0 +1,4 @@
+app/build.noindex/
+__pycache__/
+*.pyc
+.DS_Store

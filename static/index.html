@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mdnote-token" content="{{TOKEN}}">
+<title>MD 批注</title>
+<link rel="stylesheet" href="/static/katex/katex.min.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header id="bar"></header>
+<div id="notice"></div>
+<div id="page">
+<nav id="toc" aria-label="目录" hidden></nav>
+<main id="stage">
+  <div id="bands" aria-hidden="true"></div>
+  <article id="doc"></article>
+  <aside id="side" aria-label="批注"></aside>
+  <svg id="wires" aria-hidden="true"></svg>
+  <div id="pop" role="toolbar" aria-label="选中文字后的操作" hidden></div>
+</main>
+</div>
+<div id="tray" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/static/katex/katex.min.js"></script>
+<script src="/static/markdown-it/markdown-it.umd.min.js"></script>
+<script src="/static/render.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

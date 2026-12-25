@@ -1,0 +1,318 @@
+"""mdnote_server：MD 批注的本地网页服务（mdnote serve）。
+
+只监听 127.0.0.1。安全做法和其他小工具一致：
+- 每个请求都检查 Host，只认 127.0.0.1:<端口> 和 localhost:<端口>（防 DNS rebinding）；
+- 所有 POST 都要带页面里的令牌（X-Mdnote-Token），并检查 Origin；
+- 图片接口只给文件里真正引用到的图片，没有「按路径读任意文件」。
+"""
+from __future__ import annotations
+
+import hmac
+import http.server
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+import mdnote_core as core
+import mdnote_ops as ops
+import mdnote_tikz as tikz
+from mdnote_core import Doc, NoteError
+
+HERE = Path(__file__).resolve().parent
+STATIC = HERE / "static"
+PORT = core.DEFAULT_PORT
+TOKEN = ""
+STARTED = core.now()
+IMG_MAX = 25 * 1024 * 1024
+CTYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+          ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+          ".webp": "image/webp", ".heic": "image/heic", ".woff2": "font/woff2"}
+CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; "
+       "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+CSP_IMG = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+
+
+def token() -> str:
+    """令牌跨重启不变，这样服务重启后，开着的旧页面还能继续保存。"""
+    p = core.ensure_dir(core.data_dir()) / "token"
+    try:
+        t = p.read_text().strip()
+        if len(t) >= 32:
+            return t
+    except OSError:
+        pass
+    t = secrets.token_urlsafe(32)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(t)
+    return t
+
+
+def log(msg: str) -> None:
+    sys.stderr.write(f"[mdnote {time.strftime('%H:%M:%S')}] {msg}\n")
+    sys.stderr.flush()
+
+
+def pick_file() -> str | None:
+    fake = os.environ.get("MDNOTE_PICK_FAKE")
+    if fake is not None:
+        return fake or None
+    script = ["activate", 'POSIX path of (choose file of type {"net.daringfireball.markdown", "md", "markdown"} with prompt "选一个 Markdown 文件")']
+    try:
+        r = subprocess.run(["osascript", *[x for l in script for x in ("-e", l)]], capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        raise NoteError("选择文件的窗口一直没有关，已放弃", 408)
+    if r.returncode:
+        if "-128" in r.stderr:
+            return None
+        raise NoteError("打不开选择文件的窗口：" + r.stderr.strip()[:200], 500)
+    return r.stdout.strip() or None
+
+
+def doc(i) -> Doc:
+    f = core.known().get(i if isinstance(i, str) else "")
+    if not f:
+        raise NoteError("还没有打开过这个文件", 404, state="unknown")
+    return Doc(f["path"])
+
+
+def recent() -> list[dict]:
+    out = []
+    for i, f in core.known().items():
+        p = Path(f["path"])
+        out.append({"id": i, "name": p.stem, "dir": str(p.parent).replace(str(Path.home()), "~"), "opened": f["opened"], "state": core.file_state(p)})
+    return sorted(out, key=lambda x: x["opened"], reverse=True)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "mdnote/" + core.VERSION
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send(self, code: int, body: bytes, ctype: str, cache: str = "no-store", csp: str = CSP) -> None:
+        self.send_response(code)
+        for k, v in (("Content-Type", ctype), ("Content-Length", str(len(body))), ("Cache-Control", cache), ("Content-Security-Policy", csp),
+                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cross-Origin-Resource-Policy", "same-origin")):
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_json(self, code: int, obj) -> None:
+        self.send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace"), "application/json; charset=utf-8")
+
+    def refuse(self, msg: str) -> None:
+        self.close_connection = True                           # 请求体没读，连接不能再用
+        self.send_json(403, {"ok": False, "error": msg})
+
+    def host_ok(self) -> bool:
+        return self.headers.get("Host", "") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+
+    def origin_ok(self) -> bool:
+        return self.headers.get("Origin") in (None, f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+
+    def body(self, limit: int) -> bytes:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > limit:
+            self.close_connection = True
+            raise NoteError("内容太大", 413)
+        return self.rfile.read(n) if n else b""
+
+    def run(self, f) -> None:
+        try:
+            f()
+        except NoteError as e:
+            self.send_json(e.status, {"ok": False, "error": str(e), **e.extra})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:                                 # 不让一个请求把服务弄挂
+            import traceback
+            log(f"{self.command} {self.path[:120]} 出错：{e!r}\n{traceback.format_exc()}")
+            self.send_json(500, {"ok": False, "error": f"工具内部出错：{type(e).__name__}"})
+
+    # -- 读
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self.host_ok():
+            return self.refuse("Host 不对")
+        u = urllib.parse.urlsplit(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        self.run(lambda: self.get(urllib.parse.unquote(u.path), q))
+
+    def get(self, path: str, q: dict) -> None:
+        if path in ("/", "/index.html"):
+            html = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{TOKEN}}", TOKEN)
+            return self.send(200, html.encode(), CTYPES[".html"])
+        if path.startswith("/static/"):
+            t = (STATIC / path[8:]).resolve()
+            if STATIC.resolve() not in t.parents or not t.is_file() or t.suffix not in CTYPES:
+                raise NoteError("没有这个文件", 404)
+            return self.send(200, t.read_bytes(), CTYPES[t.suffix], "max-age=86400" if t.suffix == ".woff2" else "no-cache")
+        if path == "/favicon.ico":
+            return self.send(204, b"", "image/x-icon")
+        if path == "/api/ping":
+            return self.send_json(200, {"app": "mdnote", "version": core.VERSION, "started_at": STARTED, "data": core.sha(str(core.data_dir()))})
+        if path == "/api/files":
+            return self.send_json(200, {"ok": True, "files": recent()})
+        if path == "/api/doc":
+            d = doc(q.get("f"))
+            if q.get("fetch"):                                 # 用户点了「重试」：让系统去 iCloud 取，最多等 25 秒
+                try:
+                    subprocess.run(["/bin/cat", str(d.path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+                except subprocess.TimeoutExpired:
+                    raise NoteError("还没取下来，请检查网络后再试", 408, state="cloud")
+            return self.send_json(200, {"ok": True, "doc": ops.view(d)})
+        if path == "/api/rev":
+            return self.send_json(200, {"ok": True, "rev": ops.rev(doc(q.get("f")))})
+        if path == "/img":
+            return self.image(doc(q.get("f")), q.get("p", ""))
+        m = re.fullmatch(r"/tikz/([0-9a-f]{16}\.svg)", path)
+        if m and (core.data_dir() / "tikz" / m[1]).is_file():
+            return self.send(200, (core.data_dir() / "tikz" / m[1]).read_bytes(), CTYPES[".svg"], "max-age=31536000, immutable", CSP_IMG)
+        raise NoteError("没有这个地址", 404)
+
+    def image(self, d: Doc, rel: str) -> None:
+        """只给正文或批注里真的写着的图片。"""
+        mine = re.fullmatch(r"images/IMG-[\w-]+\.(png|jpg|gif|webp)", rel)      # 刚贴进来、还没保存的
+        raw = "" if mine else d.read() + "".join(str(e.get("text", "")) + str(e.get("new", "")) for e in d.events()[0])
+        if not rel or not mine and (rel not in raw and urllib.parse.quote(rel) not in raw and rel not in urllib.parse.unquote(raw)):
+            raise NoteError("这张图片没有被引用", 404)
+        p = Path(os.path.realpath(d.path.parent / rel.removeprefix("file://")))
+        if p.suffix.lower() not in CTYPES or p.suffix.lower() in (".html", ".css", ".js", ".woff2"):
+            raise NoteError("不是支持的图片格式", 415)
+        self.send(200, core.read_bytes(p), CTYPES[p.suffix.lower()], "no-cache", CSP_IMG)
+
+    # -- 写
+    def do_POST(self):
+        if not self.host_ok():
+            return self.refuse("Host 不对")
+        if not self.origin_ok():
+            return self.refuse("Origin 不对")
+        if not hmac.compare_digest(self.headers.get("X-Mdnote-Token", "").encode(), TOKEN.encode()):
+            return self.refuse("页面太旧了，刷新后再试（没保存的字会留着）")
+        u = urllib.parse.urlsplit(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        self.run(lambda: self.post(u.path, q))
+
+    def post(self, path: str, q: dict) -> None:
+        if path == "/api/image":
+            d = doc(q.get("f"))
+            return self.send_json(200, {"ok": True, "path": ops.save_image(d, self.body(IMG_MAX))})
+        try:
+            b = json.loads(self.body(core.MAX_MD * 2) or b"{}")
+            assert isinstance(b, dict)
+        except (ValueError, AssertionError):
+            raise NoteError("请求格式不对")
+        if path == "/api/open":
+            p = b.get("path") or pick_file()
+            if not p:
+                return self.send_json(200, {"ok": True, "id": None})
+            d = Doc(p)
+            d.read()
+            core.remember(d)
+            return self.send_json(200, {"ok": True, "id": d.id})
+        if path == "/api/forget":
+            with core.WLOCK:
+                files = core.known()
+                files.pop(b.get("f"), None)
+                core.write_json(core.data_dir() / "files.json", files)
+            return self.send_json(200, {"ok": True})
+        if path == "/api/tikz":
+            return self.send_json(200, {"ok": True, "src": "/tikz/" + tikz.svg(b.get("code", ""), b.get("pre", ""))})
+        d = doc(b.get("f"))
+        if path == "/api/drafts":
+            with core.WLOCK:
+                ops.save_drafts(d, b.get("set"))
+            return self.send_json(200, {"ok": True})
+        if path == "/api/reveal":
+            if not os.environ.get("MDNOTE_OPEN_DRYRUN"):
+                subprocess.Popen(["open", "-R", str(d.path)])
+            return self.send_json(200, {"ok": True})
+        act = ACTIONS.get(path)
+        if not act:
+            raise NoteError("没有这个地址", 404)
+        try:
+            r = act(d, b)
+        except (KeyError, TypeError) as e:
+            raise NoteError(f"请求缺了内容：{e}")
+        self.send_json(200, {"ok": True, "id": r["id"] if isinstance(r, dict) else None, "doc": ops.view(d)})
+
+    def do_PUT(self):
+        self.close_connection = True
+        self.send_json(405, {"ok": False, "error": "不支持这个方法"})
+    do_DELETE = do_PATCH = do_OPTIONS = do_PUT
+
+
+ACTIONS = {
+    "/api/comment": lambda d, b: ops.comment(d, "user", b["unit"], b["text"], b.get("start"), b.get("end"), b.get("base"), b.get("view"), b.get("id"), bool(b.get("ask")), bool(b.get("mark"))),
+    "/api/reply": lambda d, b: ops.reply(d, "user", b["to"], b["text"]),
+    "/api/edit": lambda d, b: ops.simple(d, "user", "edit", b["to"], text=b["text"]),
+    "/api/remove": lambda d, b: ops.simple(d, "user", "del", b["to"]),
+    "/api/unremove": lambda d, b: ops.unremove(d, b["to"]),
+    "/api/ask": lambda d, b: ops.simple(d, "user", "ask", b["to"], ask=bool(b["ask"])),
+    "/api/state": lambda d, b: ops.simple(d, "user", "state", b["to"], state=b["state"]),
+    "/api/reanchor": lambda d, b: ops.reanchor(d, b["to"], b["unit"], b["start"], b["end"], b["base"], b.get("view")),
+    "/api/decide": lambda d, b: ops.decide(d, b["to"], bool(b["ok"]), b.get("why", ""), bool(b.get("confirm"))),
+    "/api/save": lambda d, b: ops.save(d, b["unit"], b["base"], b["text"]),
+    "/api/delete": lambda d, b: ops.delete(d, b["unit"]),
+    "/api/undo": lambda d, b: ops.undo(d, b.get("id") or ""),
+    "/api/label": lambda d, b: ops.set_label(d, b["unit"], b["value"], b.get("row"), b.get("base")),
+    "/api/add": lambda d, b: ops.add(d, "user", b["kind"], b["unit"], b["title"], b["text"], to=b.get("to") or ""),
+    "/api/place": lambda d, b: ops.insert_after(d, b["unit"], b["base"], int(b["line"]), b["md"]),
+    "/api/attempt": lambda d, b: ops.attempt(d, b["unit"], b["md"]),
+    "/api/pending": lambda d, b: ops.pending(d, b.get("unit"), bool(b["keep"]), b.get("seen")),
+    "/api/restore": lambda d, b: ops.restore_all(d),
+    "/api/restore-log": lambda d, b: d.restore_log() and None,
+    "/api/mode": lambda d, b: ops.set_mode(d, bool(b["strict"]), b.get("rev")),
+}
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def pid_file() -> Path:
+    return core.data_dir() / "server.json"
+
+
+def serve(port: int = core.DEFAULT_PORT) -> int:
+    global PORT, TOKEN
+    TOKEN = token()
+    try:
+        httpd = Server(("127.0.0.1", port), Handler)
+    except OSError as e:
+        sys.stderr.write(f"mdnote：127.0.0.1:{port} 起不来（{e.strerror or e}）。可能已经在运行：mdnote open\n")
+        return 1
+    PORT = httpd.server_address[1]
+    core.write_json(pid_file(), {"pid": os.getpid(), "port": PORT, "started_at": STARTED})
+    print(f"MD 批注：http://127.0.0.1:{PORT}/   （Ctrl-C 停止）", flush=True)
+    stop = lambda *a: threading.Thread(target=httpd.shutdown, daemon=True).start()
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+    try:
+        httpd.serve_forever()
+        with core.WLOCK:                                       # 正在写的那一次写完再退出
+            pass
+    finally:
+        httpd.server_close()
+        if core.read_json(pid_file(), {}).get("pid") == os.getpid():
+            pid_file().unlink(missing_ok=True)
+    return 0
