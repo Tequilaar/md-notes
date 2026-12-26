@@ -41,9 +41,21 @@ class NoteError(Exception):
 
 # ---------------------------------------------------------------- 小工具
 
+def source_checkout() -> bool:
+    """这份代码是不是源码文件夹（git 仓库）里的那一份，而不是 install.sh 装好的那一份。"""
+    return (Path(__file__).resolve().parent / ".git").exists()
+
+
 def data_dir() -> Path:
-    p = Path(os.environ.get("MDNOTE_DATA") or Path.home() / ".local/share/md-notes")
-    return p
+    """本机记录放在哪里。源码文件夹里的那一份不设 MDNOTE_DATA 就不肯用真正的记录：
+    改代码、跑试验时漏设一次，写进去的就是用户自己的记录文件夹。"""
+    p = os.environ.get("MDNOTE_DATA")
+    if not p and os.environ.get("MDNOTE_LIVE") != "1" and source_checkout():
+        raise NoteError("这是源码文件夹里的那一份，不是装好的那一份。不设 MDNOTE_DATA，它用的就是你真正的记录（~/.local/share/md-notes），所以先停在这里。\n"
+                        "试验和测试：设一个临时的 MDNOTE_DATA（要启动服务的话，再设一个临时的 MDNOTE_PORT）。\n"
+                        "平时用：运行 ./install.sh，装好以后用 mdnote 命令。\n"
+                        "确实要让这一份用真正的记录：加上 MDNOTE_LIVE=1。")
+    return Path(p or Path.home() / ".local/share/md-notes")
 
 
 def ensure_dir(p: Path) -> Path:

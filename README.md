@@ -193,7 +193,7 @@ git pull
 
 ## 给想改代码的人
 
-先读 [AGENTS.md](AGENTS.md)（人和 AI 都适用）：哪些保证不能破、怎么测、怎么发布。为什么这样做记在 [DECISIONS.md](DECISIONS.md)，打算做和不做的记在 [BACKLOG.md](BACKLOG.md)。
+先读 [AGENTS.md](AGENTS.md)（人和 AI 都适用）：哪些保证不能破、怎么测、怎么发布。源码文件夹里的这一份（`./mdnote.py`）不设 `MDNOTE_DATA` 就不肯运行，免得试验时写到你真正的记录里；平时用的是 `./install.sh` 装好的 `mdnote`。为什么这样做记在 [DECISIONS.md](DECISIONS.md)，打算做和不做的记在 [BACKLOG.md](BACKLOG.md)。
 
 | 文件 | 做什么 |
 |---|---|

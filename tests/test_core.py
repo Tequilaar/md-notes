@@ -970,6 +970,59 @@ class Misc(Base):
         self.assertEqual(len(list((self.d.home / "versions").glob("*.md"))), 3)
 
 
+class SourceFolder(unittest.TestCase):
+    """源码文件夹里的那一份，不设 MDNOTE_DATA 就不用真正的记录；装好的那一份（没有 .git）照常。"""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.keep = {k: os.environ.get(k) for k in ("MDNOTE_DATA", "MDNOTE_LIVE", "HOME")}
+        os.environ["HOME"] = self.t.name                       # 万一拦不住，写到的也只是临时文件夹
+        os.environ.pop("MDNOTE_DATA", None)
+        os.environ.pop("MDNOTE_LIVE", None)
+
+    def tearDown(self):
+        for k, v in self.keep.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.t.cleanup()
+
+    def test_refuses_without_a_data_folder(self):
+        from unittest import mock
+        with mock.patch.object(core, "source_checkout", lambda: True):
+            with self.assertRaises(NoteError) as c:
+                core.data_dir()
+            self.assertIn("MDNOTE_DATA", str(c.exception))
+            self.assertRaises(NoteError, core.known)
+            self.assertEqual(os.listdir(self.t.name), [])       # 什么都没有建
+            os.environ["MDNOTE_LIVE"] = "yes"                  # 只认 1
+            self.assertRaises(NoteError, core.data_dir)
+            os.environ["MDNOTE_LIVE"] = "1"
+            self.assertEqual(core.data_dir(), Path(self.t.name) / ".local/share/md-notes")
+            os.environ.pop("MDNOTE_LIVE")
+            os.environ["MDNOTE_DATA"] = self.t.name + "/d"
+            self.assertEqual(core.data_dir(), Path(self.t.name + "/d"))
+
+    def test_installed_copy_is_not_affected(self):
+        from unittest import mock
+        with mock.patch.object(core, "source_checkout", lambda: False):
+            self.assertEqual(core.data_dir(), Path(self.t.name) / ".local/share/md-notes")
+
+    def test_command_line_says_so(self):
+        import subprocess
+        root = Path(core.__file__).resolve().parent
+        if not core.source_checkout():
+            self.skipTest("这一份不在 git 仓库里")
+        f = Path(self.t.name, "x.md")
+        f.write_text("# 标题\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k not in ("MDNOTE_DATA", "MDNOTE_LIVE")}
+        for a in (["todo", str(f)], ["status"], ["export", str(f)], ["open", "--no-browser", str(f)]):
+            r = subprocess.run([sys.executable, str(root / "mdnote.py"), *a], capture_output=True, text=True, env={**env, "MDNOTE_OPEN_DRYRUN": "1", "MDNOTE_PORT": "1"})
+            self.assertEqual(r.returncode, 1, a)
+            self.assertIn("MDNOTE_DATA", r.stderr, a)
+        self.assertEqual(sorted(os.listdir(self.t.name)), ["x.md"])
+        r = subprocess.run([sys.executable, str(root / "mdnote.py"), "--version"], capture_output=True, text=True, env=env)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, core.VERSION))
+
+
 class Deep(unittest.TestCase):
     """五级的 cheat sheet：模块 → 题型 → 分类 → 条目 → 解答。"""
 

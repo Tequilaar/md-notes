@@ -71,8 +71,27 @@ final class T: NSObject, WKNavigationDelegate {
         check("选中字后贴图：开一条带图的批注", (await js("return document.activeElement.value||''") as? String ?? "").contains("images/IMG-"), await js("return document.activeElement.value||document.activeElement.tagName"))
         await press(".card button", "保存"); await nap(300)
         await press("[data-k=\"L-02\"] .exh"); check("例题展开", await js("return !document.querySelector('.exb').hidden") as? Bool == true); await press("[data-k=\"L-02\"] .exh")
+        // 按标签看：留下哪些行和例题的规矩在 render.js 里，页面和导出共用
+        await press("#live .seg button", "必抄")
+        let kept = await js("return [...document.querySelectorAll('[data-k=\"L-01\"] tr[data-lab]')].map(e=>e.offsetHeight>0).join()+'|'+[...document.querySelectorAll('.exs')].every(e=>!e.offsetHeight)") as? String
+        check("按标签看：表格行和例题（规矩在 render.js）", kept == "true,true,false|true", kept)
+        await press("#live .seg button", "全部")
         await press("[data-k=\"L-03\"] .chip"); await press(".menu button", "必抄"); check("改标签", await js("return document.querySelector('[data-k=\"L-03\"] .chip').textContent") as? String == "必抄")
         await press("[data-k=\"L-03\"] .chip"); await press(".menu button", "可删")
+        // 导出：小表单点得动，导出以后页面说一声；「在访达里显示」在演练模式下只应一声（tests/webkit.sh 设了 MDNOTE_OPEN_DRYRUN）
+        await press("#bar button", "更多"); await press(".menu button", "导出…")
+        check("导出的小表单出来了", await js("const m=document.querySelector('.menu.form');return !!m&&m.querySelectorAll('.seg').length===3&&m.querySelectorAll('input[type=checkbox]').length===3&&m.textContent.includes('批注不在里面')&&[...m.querySelectorAll('.seg')][2].textContent==='一栏两栏三栏四栏'") as? Bool == true)
+        await press(".menu.form .seg button", "必抄"); await press(".menu.form label", "把我做的标记画成底色")
+        let form = await js("return [...document.querySelectorAll('.menu.form .seg button.on')].map(e=>e.textContent).join()+document.querySelectorAll('.menu.form input:checked').length") as? String
+        check("导出的表单里点得动", form == "必抄,收着,一栏2", form)
+        await press(".menu.form button", "导出")
+        for _ in 0..<60 { await nap(200); if (await js("return document.querySelector('#toast').innerText") as? String ?? "").contains("已导出") { break } }
+        let said = await js("return document.querySelector('#toast').innerText") as? String ?? ""
+        check("页面说导出了", said.contains("已导出：Test_CheatSheet-"), said)
+        await press("#toast button", "在访达里显示"); await nap(400)
+        check("在访达里显示不报错", !((await js("return document.querySelector('#toast').innerText") as? String ?? "").contains("只能")))
+        check("只肯显示导出文件夹里的文件", await js("const t=document.querySelector('meta[name=mdnote-token]').content,p=async n=>(await (await fetch('/api/export/reveal',{method:'POST',headers:{'Content-Type':'application/json','X-Mdnote-Token':t},body:JSON.stringify({name:n})})).json());const j=await (await fetch('/api/export',{method:'POST',headers:{'Content-Type':'application/json','X-Mdnote-Token':t},body:JSON.stringify({f:__mdnote.S.id})})).json();const a=await p(j.name),b=await p('../token');return a.ok===true&&a.dry===true&&b.ok===false") as? Bool == true)
+        check("打印用的样式在", await js("const r=[...document.styleSheets].flatMap(s=>[...s.cssRules]).filter(r=>r.media&&r.media.mediaText==='print').map(r=>r.cssText).join(' ');return /\\.in\\[hidden\\][^}]*display:\\s*block\\s*!important/.test(r)&&/#page[^}]*display:\\s*block/.test(r)&&/break-inside:\\s*avoid/.test(r)&&/body\\s*\\{[^}]*min-height:\\s*0/.test(r)&&/katex-display\\s*>\\s*\\.katex\\s*\\{[^}]*white-space:\\s*normal/.test(r)") as? Bool == true)
         check("没有报错", (await js("return __e") as? [String] ?? ["?"]).isEmpty, await js("return __e"))
         let app = NSApp as! Still
         check("没有打扰人：进程没到过最前面，从头到尾只有那一个透明的窗口，它也没有成为当前窗口", app.came == 0 && app.stray.isEmpty && w.alphaValue <= 0.01 && !w.isKeyWindow && !w.isMainWindow,

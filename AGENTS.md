@@ -16,7 +16,7 @@
 
 ## 绝不拿真文件做测试
 
-- 测试和试验只用临时文件夹里自编的内容，每次都设临时的 `MDNOTE_DATA` 和 `MDNOTE_PORT`。
+- 测试和试验只用临时文件夹里自编的内容，每次都设临时的 `MDNOTE_DATA` 和 `MDNOTE_PORT`。漏设 `MDNOTE_DATA` 时，源码文件夹里的这一份会拒绝运行（它不然就会去写用户真正的记录）；不要用 `MDNOTE_LIVE=1` 绕过去，那是留给用户自己的。拷到别处、没有 `.git` 的一份没有这道保护，更要自己设好。
 - 不碰装好的那一份、8802 端口上的服务、用户的记录文件夹和用户的任何文档。对 8802 只能发 `GET /api/ping`。
 - `install.sh` 的演练必须同时给临时的 `MDNOTE_PREFIX` 和 `MDNOTE_APPDIR`。测试构建的应用用 `MDNOTE_BUNDLE_ID=local.md-notes.test` 和 `MDNOTE_APP_NAME="MD 批注 Test"`，不对 `local.md-notes` 发任何指令。
 - 只停自己启动的进程，按进程号停。做完把自己的服务、浏览器、测试应用都收掉。

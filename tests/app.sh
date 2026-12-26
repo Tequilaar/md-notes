@@ -159,7 +159,7 @@ if want adopt || want takeover || want wake; then
     : > "$t/open.log"; MDNOTE_APP="$t/半截.app" cli open "$c/第三个.md" > "$t/half.log" 2>&1
     yes "应用只拷了半截（Info.plist 读不懂）时 mdnote open 也用浏览器，不报一长串错" test "$(cat "$t/open.log")" = "$(tail -1 "$t/half.log")" -a "$(wc -l < "$t/half.log" | tr -d ' ')" = 1
     # mdnote 自己叫应用把服务起起来的那一句，只在默认端口、默认数据文件夹时才走到。这里把那几样换成临时的，也不真的运行 open，只看它要运行什么
-    yes "命令行叫应用起服务：安静地叫（-g），带的是「只起服务」的那个地址" env -u MDNOTE_DATA HOME="$t/home" MDNOTE_APP="$APP" MDNOTE_PORT=$port PATH="$t/bin:/usr/bin:/bin" "$PY" - "$root" <<'PIN'
+    yes "命令行叫应用起服务：安静地叫（-g），带的是「只起服务」的那个地址" env -u MDNOTE_DATA MDNOTE_LIVE=1 HOME="$t/home" MDNOTE_APP="$APP" MDNOTE_PORT=$port PATH="$t/bin:/usr/bin:/bin" "$PY" - "$root" <<'PIN'
 import os, sys
 sys.path.insert(0, sys.argv[1])
 import mdnote
