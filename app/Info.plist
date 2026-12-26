@@ -7,11 +7,16 @@
 <key>CFBundleExecutable</key><string>MDNotes</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleShortVersionString</key><string>2.0</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>MDNoteScript</key><string>@SCRIPT@</string>
+<key>MDNoteScript</key><string></string>
+<key>MDNotePython</key><string></string>
+<key>MDNotePort</key><integer>8802</integer>
+<key>MDNoteBuildHash</key><string></string>
+<key>MDNoteWindow</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSDesktopFolderUsageDescription</key><string>用来打开和保存你放在桌面上的 Markdown 笔记，以及旁边的批注和图片。</string>
 <key>NSDocumentsFolderUsageDescription</key><string>用来打开和保存你放在“文稿”里的 Markdown 笔记，以及旁边的批注和图片。</string>

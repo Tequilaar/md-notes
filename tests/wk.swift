@@ -1,14 +1,32 @@
 // 在 Safari 的引擎（WKWebView）里用真的鼠标、键盘事件走一遍。用法：wk <网址> <截图.png>
+// 这些事件是直接交给网页视图的，不经过系统，所以不会动到正在用电脑的人的鼠标和键盘。也不碰剪贴板（贴图用页面里合成的事件）。
+// 窗口要在屏幕上页面才会排版，但它几乎全透明（0.01）、点不到、排在所有窗口后面，不会成为当前窗口；进程不上 Dock、不到最前面。
+// 可以用 tests/quiet.swift 一边跑一边取样核对。
 import AppKit
 import WebKit
+/// 不到最前面的应用对象：有谁想把它叫到最前面，只记一笔，不照办。
+final class Still: NSApplication {
+    var asked = 0, came = 0, stray: [String] = []                      // stray：中途冒出来的别的窗口
+    override func activate(ignoringOtherApps flag: Bool) { asked += 1 }
+    override func activate() { asked += 1 }
+}
+/// 不会成为当前窗口的窗口。
+final class Pane: NSWindow {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
 final class T: NSObject, WKNavigationDelegate {
-    let w = NSWindow(contentRect: NSRect(x: -3000, y: 0, width: 1240, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+    let w = Pane(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
     let v: WKWebView; var ok = 0, bad = 0; let shot = CommandLine.arguments[2]
     override init() {
         let c = WKWebViewConfiguration(); c.websiteDataStore = .nonPersistent()
         c.userContentController.addUserScript(WKUserScript(source: "window.__e=[];addEventListener('error',e=>__e.push(e.message+' '+e.lineno));addEventListener('unhandledrejection',e=>__e.push(String(e.reason&&e.reason.msg||e.reason)));", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         v = WKWebView(frame: NSRect(x: 0, y: 0, width: 1240, height: 900), configuration: c); super.init()
-        w.contentView = v; w.orderFrontRegardless(); v.navigationDelegate = self
+        w.alphaValue = 0.01; w.ignoresMouseEvents = true; w.hasShadow = false; w.contentView = v
+        // 页面被挡住时 WebKit 会把它当成看不见的，放慢甚至停掉里面的定时和重画。这个窗口总是被挡着，所以关掉这个判断
+        let occ = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        if v.responds(to: occ), let m = v.method(for: occ) { unsafeBitCast(m, to: (@convention(c) (AnyObject, Selector, Bool) -> Void).self)(v, occ, false) }
+        w.orderBack(nil); v.navigationDelegate = self
     }
     func js(_ s: String) async -> Any? { do { return try await v.callAsyncJavaScript("return await (async()=>{\(s)})()", contentWorld: .page) } catch { print("JS 出错", error, s.prefix(160)); bad += 1; return nil } }
     func nap(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
@@ -56,13 +74,29 @@ final class T: NSObject, WKNavigationDelegate {
         await press("[data-k=\"L-03\"] .chip"); await press(".menu button", "必抄"); check("改标签", await js("return document.querySelector('[data-k=\"L-03\"] .chip').textContent") as? String == "必抄")
         await press("[data-k=\"L-03\"] .chip"); await press(".menu button", "可删")
         check("没有报错", (await js("return __e") as? [String] ?? ["?"]).isEmpty, await js("return __e"))
+        let app = NSApp as! Still
+        check("没有打扰人：进程没到过最前面，从头到尾只有那一个透明的窗口，它也没有成为当前窗口", app.came == 0 && app.stray.isEmpty && w.alphaValue <= 0.01 && !w.isKeyWindow && !w.isMainWindow,
+              "到最前面 \(app.came) 次（另有 \(app.asked) 次想去，没有照办），冒出来的窗口 \(app.stray)")
         _ = await js("scrollTo(0,0)"); await nap(900)
         if let i = try? await v.takeSnapshot(configuration: nil), let t = i.tiffRepresentation, let r = NSBitmapImageRep(data: t) { try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: shot)) }
         print("Safari 引擎：\(ok) 项通过，\(bad) 项不对"); exit(bad == 0 ? 0 : 1)
     }
     func webView(_ v: WKWebView, didFinish n: WKNavigation!) { Task { @MainActor in await run() } }
 }
-let a = NSApplication.shared; a.setActivationPolicy(.accessory)
+let a = Still.shared as! Still; a.setActivationPolicy(.accessory)
+// 拖选一长段字时，系统会在旁边摆出「写作工具」的小图标：一个不透明、点得到的小窗口，在这个进程名下。
+// 网页视图的「不要写作工具」设置拦不住它（试过），所以让系统「过一会儿摆出图标」那一步什么都不做。
+// 用的是系统没有公开的类；哪天它改了名字，这里就不起作用，最后「没有打扰人」那一项会如实报出来。
+dlopen("/System/Library/PrivateFrameworks/WritingToolsUI.framework/WritingToolsUI", RTLD_LAZY)
+if let c: AnyClass = NSClassFromString("WTWritingTools"), let m = class_getInstanceMethod(c, NSSelectorFromString("scheduleShowAffordanceForSelectionRect:ofView:forDelegate:")) {
+    let nothing: @convention(block) (AnyObject, NSRect, AnyObject?, AnyObject?) -> Void = { _, _, _, _ in }
+    method_setImplementation(m, imp_implementationWithBlock(nothing))
+}
+NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in a.came += 1; a.deactivate() }      // 万一到了最前面：马上让开，并算不对
+NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: nil) { n in      // 万一冒出别的窗口：马上弄成透明的，并算不对
+    guard let x = n.object as? NSWindow, !(x is Pane), x.isVisible, x.alphaValue > 0.011 else { return }
+    a.stray.append("\(type(of: x))"); x.alphaValue = 0; x.ignoresMouseEvents = true
+}
 let t = T(); t.v.load(URLRequest(url: URL(string: CommandLine.arguments[1])!))
 DispatchQueue.main.asyncAfter(deadline: .now() + 60) { print("超时"); exit(2) }
 a.run()

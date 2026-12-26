@@ -26,7 +26,7 @@ import mdnote_ops as ops  # noqa: E402
 from mdnote_core import AGENTS, LABELS, Doc, NoteError  # noqa: E402
 
 SCRIPT = Path(__file__).resolve()
-APP = Path("/Applications/MD 批注.app")
+APP = Path(os.environ.get("MDNOTE_APP") or "/Applications/MD 批注.app")      # MDNOTE_APP：测试和排练时指到另一份应用
 WHO = {"user": "用户", "claude": "Claude", "codex": "Codex", "gemini": "Gemini", "tool": "工具"}
 
 
@@ -53,8 +53,10 @@ def start() -> int:
     port = int(os.environ.get("MDNOTE_PORT") or core.DEFAULT_PORT)
     logf = core.ensure_dir(core.data_dir()) / "server.log"
     if APP.exists() and port == core.DEFAULT_PORT and not os.environ.get("MDNOTE_DATA"):
-        # 交给「MD 批注」启动：读桌面文件的权限记在它名下，只需要允许一次
-        subprocess.run(["open", "-g", "-a", str(APP), "--args", "--quiet"], check=False)
+        # 交给「MD 批注」启动：读桌面文件的权限记在它名下，只需要允许一次。
+        # 带上 /api/ping 这个地址：应用已经开着时，--quiet 传不进去，系统会当成又点了一次图标、把窗口摆出来；
+        # 交一个地址过去就不会。新的应用认得这个地址是「只把服务起起来」；1.2 的应用不认地址，也只是起服务
+        subprocess.run(["open", "-g", "-a", str(APP), f"http://127.0.0.1:{port}/api/ping", "--args", "--quiet"], check=False)
     else:
         with open(logf, "ab") as f:
             subprocess.Popen([sys.executable, str(SCRIPT), "serve", "--port", str(port)], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
@@ -66,15 +68,31 @@ def start() -> int:
     raise NoteError(f"服务 8 秒内没有起来，看看日志：{logf}")
 
 
+def window_app(port: int) -> Path | None:
+    """这个地址该交给哪个应用的窗口；返回 None 就用默认浏览器。"""
+    import plistlib
+    if not os.environ.get("MDNOTE_APP") and (port != core.DEFAULT_PORT or os.environ.get("MDNOTE_DATA")):
+        return None                                            # 装着的应用管的是默认端口、默认数据文件夹
+    try:
+        with open(APP / "Contents/Info.plist", "rb") as f:
+            return APP if plistlib.load(f).get("MDNoteWindow") else None      # 1.2 的应用没有窗口，也不认地址
+    except Exception:                                          # 应用不在、只拷了半截、里面的文件读不懂：都当作没装
+        return None
+
+
 def cmd_open(a) -> int:
-    url = f"http://127.0.0.1:{start()}/"
+    port = start()
+    url = f"http://127.0.0.1:{port}/"
     if a.file:
         d = Doc(a.file)
         d.read()
         core.remember(d)
         url += f"?f={d.id}"
     if not a.no_browser and not os.environ.get("MDNOTE_OPEN_DRYRUN"):
-        subprocess.run(["open", url], check=False)
+        app = None if a.browser else window_app(port)
+        # 交给应用的窗口（应用里设了「总是在浏览器里打开」时，它自己转给浏览器）；没装应用、或者交不过去，就用默认浏览器
+        if not app or subprocess.run(["open", "-a", str(app), url], check=False).returncode:
+            subprocess.run(["open", url], check=False)
     print(url)
     return 0
 
@@ -308,9 +326,10 @@ def main(argv=None) -> int:
             q.add_argument("--by", help="claude / codex / gemini")
         q.set_defaults(f=f)
         return q
-    q = cmd("open", cmd_open, "打开网页（可带一个 MD 文件）", file=False)
+    q = cmd("open", cmd_open, "打开页面（可带一个 MD 文件）：装了「MD 批注」应用就在它的窗口里，没装就用默认浏览器", file=False)
     q.add_argument("file", nargs="?")
-    q.add_argument("--no-browser", action="store_true")
+    q.add_argument("--browser", action="store_true", help="这一次用默认浏览器打开")
+    q.add_argument("--no-browser", action="store_true", help="什么都不打开，只确认服务在跑并打印地址")
     cmd("stop", cmd_stop, "停止服务", file=False)
     q = cmd("serve", cmd_serve, "在前台运行服务", file=False)
     q.add_argument("--port", type=int, default=int(os.environ.get("MDNOTE_PORT") or core.DEFAULT_PORT))
