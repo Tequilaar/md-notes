@@ -185,7 +185,11 @@ def show_thread(c: dict) -> str:
             out.append("（原文现在找不到了，请先看这一段的现状）")
     else:
         out.append("针对整个条目")
+    if c.get("tags"):
+        out.append("用户点的快捷标签：" + "、".join(c["tags"]))
     for m in [] if c["mark"] else [c] + c["replies"]:
+        if m is c and c.get("tags") and not m["text"].strip():      # 只点了快捷标签，一个字没写
+            continue
         out.append(f"{WHO.get(m['by'], m['by'])}：")
         out.append(bar(m["text"]))
         if m.get("short"):
@@ -215,7 +219,7 @@ def cmd_todo(a) -> int:
     if own:
         print(f"另有 {len(own)} 条批注是用户写给自己看的：不用回答，也不用解决。用户说「回答我的批注」时再看。")
     for c in own:
-        print(f"  {c['id']}  {c['unit'] or '文件开头'}：{' '.join(c['text'].split())[:120]}")
+        print(f"  {c['id']}  {c['unit'] or '文件开头'}：{''.join(f'[{t}]' for t in c['tags'])}{' '.join(c['text'].split())[:120]}")
     for x in st["adds"]:
         if x["state"] == "open":
             print(f"已记下、还没放进正文：「{x.get('title')}」（{WHO.get(x['by'])}）。用户打开网页时会编号并放进去")
@@ -255,6 +259,43 @@ def cmd_show(a) -> int:
     for s in st["suggestions"]:
         if s["state"] == "open" and s["unit"] in keys:
             print(f"\n---- 等决定的建议 {s['id']}（{WHO.get(s['by'])}）：{s.get('why') or ''}\n{show_change(s)}")
+    table = ops.look_table(st)
+    looked, lost = ([x for x in table[k] if x["unit"] in keys] for k in ("items", "lost"))
+    if looked or lost:
+        print("\n---- 查过的记录（用户在页面上点「查过」记下的；说的是这份小抄被翻过几次）\n" + "\n".join(map(show_looked, looked))
+              + ("\n" if looked and lost else "") + ("以前记在这一段、原处已经不在的（记录没有丢，工具不猜它们现在该算在谁头上）：\n" + "\n".join(map(show_looked, lost)) if lost else ""))
+    return 0
+
+
+def show_looked(x: dict) -> str:
+    """一个条目或表格的一行：编号和标题，查过几次、分在几天、最近是哪天，它上面的批注点过哪些快捷标签。原处已经不在的，括号里说为什么。"""
+    key = x["unit"] or "文件开头"
+    name = key + (f" {x['title']}" if x["title"] and x["title"] not in key else "") + (f"「{x['row']}」这一行" if x["row"] else "") + (f"（{x['why']}）" if x.get("why") else "")
+    tags = "、".join(f"{t} {n}" for t, n in x["tags"].items() if n)
+    return name + "  " + (f"查过 {x['count']} 次，分在 {x['days']} 天，最近一次 {x['last']}" if x["count"] else "没有查过的记录") + (f"  批注上的快捷标签：{tags}" if tags else "")
+
+
+def cmd_lookups(a) -> int:
+    d = Doc(a.file)
+    if a.since:
+        try:
+            a.since = time.strftime("%Y-%m-%d", time.strptime(a.since, "%Y-%m-%d"))
+        except ValueError:
+            raise NoteError("--since 后面写日期，例如 2026-01-01")
+    t = ops.look_table(ops.load(d), a.since)
+    if a.json:
+        print(json.dumps({"file": str(d.path), "since": a.since, "tags": list(ops.TAGS), **t}, ensure_ascii=False))
+        return 0
+    print(f"{d.path.name}：查过的记录" + (f"（从 {a.since} 起）" if a.since else "") + "\n"
+          "「查过」是用户翻到这里查了一次以后，自己在页面上点一下记的：只有次数和日期，说的是这份小抄，不是人。忘了点就不会有，所以没有记录不等于没查过。\n")
+    for x in t["items"]:
+        print(show_looked(x))
+    if not t["items"]:
+        print("还没有查过的记录，批注上也没有快捷标签。")
+    if t["lost"]:
+        print("\n原处已经不在的（记录都还留着，没有丢。工具不猜它们现在该算在谁头上；括号里是为什么对不上）：")
+        for x in t["lost"]:
+            print(show_looked(x))
     return 0
 
 
@@ -372,6 +413,9 @@ def main(argv=None) -> int:
     q = cmd("show", cmd_show, "看有哪些段；带上段名就看这一段的正文和批注")
     q.add_argument("unit", nargs="?")
     q.add_argument("--all", action="store_true", help="连已解决的批注一起看")
+    q = cmd("lookups", cmd_lookups, "看哪些条目、哪些行被查过：几次、分在几天、最近是哪天，它上面的批注点过哪些快捷标签（只读）")
+    q.add_argument("--since", metavar="日期", help="只算这一天和以后的，例如 2026-01-01")
+    q.add_argument("--json", action="store_true", help="用 JSON 说")
     q = cmd("reply", cmd_reply, "回复一条批注或建议（内容从标准输入读）", by=True)
     q.add_argument("to", help="编号，例如 c-20261224-…")
     q = cmd("short", cmd_short, "给用户的口述批注附一个精简版（原话保留）", by=True)

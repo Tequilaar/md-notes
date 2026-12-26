@@ -7,6 +7,7 @@
     from tests import oldreader
     code = oldreader.old_code()                    # 1.2 的代码所在的文件夹，或者 None
     rc, out = oldreader.run(code, data, "todo", "/某处/笔记.md")
+    v = oldreader.view(code, data, "/某处/笔记.md")   # 1.2 的页面拿到的那份数据
 也可以直接运行：python3 tests/oldreader.py <记录文件夹> todo <文件.md>
 """
 import atexit, os, shutil, subprocess, sys, tempfile
@@ -41,6 +42,18 @@ def run(code: Path, data, *args, inp: str = "", **env):
     e = {**os.environ, "MDNOTE_DATA": str(data), "MDNOTE_OPEN_DRYRUN": "1", "MDNOTE_BY": "", "PYTHONDONTWRITEBYTECODE": "1", **env}
     r = subprocess.run([sys.executable, str(Path(code) / "mdnote.py"), *args], input=inp, capture_output=True, text=True, env=e, timeout=60)
     return r.returncode, r.stdout + r.stderr
+
+
+def view(code: Path, data, file) -> dict:
+    """1.2 的页面会拿到的那份数据（旧代码的 ops.view）。旧代码读不了就抛错，带着它说的话。"""
+    import json
+    prog = ("import json, sys; sys.path.insert(0, sys.argv[1]); import mdnote_core as core, mdnote_ops as ops; "
+            "print(json.dumps(ops.view(core.Doc(sys.argv[2]))))")
+    e = {**os.environ, "MDNOTE_DATA": str(data), "MDNOTE_OPEN_DRYRUN": "1", "MDNOTE_BY": "", "PYTHONDONTWRITEBYTECODE": "1"}
+    r = subprocess.run([sys.executable, "-c", prog, str(code), str(file)], capture_output=True, text=True, env=e, timeout=60)
+    if r.returncode:
+        raise RuntimeError(r.stdout + r.stderr)
+    return json.loads(r.stdout)
 
 
 if __name__ == "__main__":

@@ -276,13 +276,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 ACTIONS = {
-    "/api/comment": lambda d, b: ops.comment(d, "user", b["unit"], b["text"], b.get("start"), b.get("end"), b.get("base"), b.get("view"), b.get("id"), bool(b.get("ask")), bool(b.get("mark"))),
+    "/api/comment": lambda d, b: ops.comment(d, "user", b["unit"], b["text"], b.get("start"), b.get("end"), b.get("base"), b.get("view"), b.get("id"), bool(b.get("ask")), bool(b.get("mark")), b.get("tags")),
     "/api/reply": lambda d, b: ops.reply(d, "user", b["to"], b["text"]),
     "/api/edit": lambda d, b: ops.simple(d, "user", "edit", b["to"], text=b["text"]),
     "/api/remove": lambda d, b: ops.simple(d, "user", "del", b["to"]),
     "/api/unremove": lambda d, b: ops.unremove(d, b["to"]),
     "/api/ask": lambda d, b: ops.simple(d, "user", "ask", b["to"], ask=bool(b["ask"])),
     "/api/state": lambda d, b: ops.simple(d, "user", "state", b["to"], state=b["state"]),
+    "/api/tag": lambda d, b: ops.tag(d, "user", b["to"], b["tag"], bool(b["on"])),                 # 批注上的快捷标签：添上或去掉一个
+    "/api/look": lambda d, b: ops.look(d, "user", b["unit"], b.get("row"), b.get("base")),          # 记一次「查过」；row 是表格那一行的段内行号
+    "/api/unlook": lambda d, b: ops.unlook(d, "user", b["id"]),                                    # 点错了，这一次不算
     "/api/reanchor": lambda d, b: ops.reanchor(d, b["to"], b["unit"], b["start"], b["end"], b["base"], b.get("view")),
     "/api/decide": lambda d, b: ops.decide(d, b["to"], bool(b["ok"]), b.get("why", ""), bool(b.get("confirm"))),
     "/api/save": lambda d, b: ops.save(d, b["unit"], b["base"], b["text"]),

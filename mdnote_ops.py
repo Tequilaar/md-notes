@@ -1,6 +1,7 @@
 """mdnote_ops：在 mdnote_core 之上的操作。网页服务和命令行都用这里的函数。"""
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import difflib
 import os
@@ -74,7 +75,7 @@ def load(d: Doc) -> dict:
             if p.get("dup"):
                 problems.append(f"编号 {p['id']} 出现了两次（第 {p['line']} 行）")
         return {"text": text, "parts": show, "events": ev, "strict": strict, "pending": pending, "danger": danger, "loose": loose,
-                "problems": problems, "notes": notes, **threads(ev, show)}
+                "problems": problems, "notes": notes, "looks": lookups(ev), **threads(ev, show)}
 
 
 def threads(ev: list[dict], parts: list[dict]) -> dict:
@@ -85,7 +86,8 @@ def threads(ev: list[dict], parts: list[dict]) -> dict:
         if t == "comment":
             com[e["id"]] = {"id": e["id"], "by": e["by"], "at": e["at"], "unit": e.get("unit", ""), "anchor": e.get("anchor"),
                             "text": e.get("text", ""), "replies": [], "state": "open", "was": None,
-                            "ask": bool(e.get("ask")), "mark": bool(e.get("mark"))}      # ask：要 AI 回答；mark：只是标记，没有字
+                            "ask": bool(e.get("ask")), "mark": bool(e.get("mark")),      # ask：要 AI 回答；mark：只是标记，没有字
+                            "tags": tags_of(e.get("tags"))}                               # 快捷标签：找不到、看不懂、缺一步
         elif t == "suggest":
             sug[e["id"]] = {k: e.get(k) for k in ("id", "by", "at", "unit", "kind", "old", "new", "why", "base", "re")} | {"replies": [], "state": "open"}
             if e.get("re") in sug:                              # 重新提了一条，被退回的那条就算处理完了
@@ -116,6 +118,8 @@ def threads(ev: list[dict], parts: list[dict]) -> dict:
         elif t == "ask" and to in com:
             com[to]["ask"] = bool(e.get("ask"))
             quiet[to] = -1 if e.get("ask") else n
+        elif t == "tag" and to in com:                         # 后来添上或去掉一个快捷标签：也是追加一行
+            com[to]["tags"] = tags_of([x for x in com[to]["tags"] if x != e.get("tag")] + ([e.get("tag")] if e.get("on") else []))
         elif t == "state" and to in com:
             com[to]["state"] = e.get("state", "open")
         elif t == "state" and to in sug:
@@ -236,6 +240,7 @@ def view(d: Doc) -> dict:
             "parts": [{k: p.get(k) for k in ("key", "id", "level", "title", "raw", "hash", "line", "locked")} | {"label": label_of(p["raw"])[0]}
                       for p in st["parts"]],
             "pending": st["pending"], "comments": st["comments"],
+            "tags": [{"name": t, "tip": tip} for t, tip in zip(TAGS, TAG_TIPS)], **looks_view(st),
             "suggestions": [s for s in st["suggestions"] if s["state"] == "open" or s["turn"] == "answered"],
             "returned": sum(s["state"] == "returned" for s in st["suggestions"]),
             "refused": [{"id": a["id"], "title": a.get("title"), "why": a.get("why"), "by": a["by"], "text": a.get("text", "")} for a in st["adds"] if a["state"] == "refused"],
@@ -636,10 +641,11 @@ def change(d: Doc, st: dict, label: str, find, make, exact: bool = False, undo_e
             keep = [p for p in acc if p["key"] not in keys]
             k = sum(1 for p in acc[:k] if p["key"] not in keys) if k >= 0 else len(keep)
             d.accept_text(glue(keep[:k] + box["new"] + keep[k:]))
-    was = {x["id"]: x for x in st["comments"] + st["hidden"] + st["suggestions"]}
+    was = {x["id"]: x for x in st["comments"] + st["hidden"] + st["suggestions"] + st["looks"]}
     went = follow(d, st, box["old"], box["new"], box["moved"], {p["key"] for p in split(new_text)})
+    more = lambda x: {k: x[k] for k in ("row", "title", "lost") if x.get(k)} | ({"title": ""} if x.get("title") == "" else {})      # 「查过」的记录撤销时还要放回去的：行的名字、标题、对不上的记号
     remember(d, old_text, new_text, label, acc_old, undo_event,
-             [{"to": i, "unit": was[i]["unit"], "anchor": was[i].get("anchor"), "was": was[i].get("was")} for i in went])
+             [{"to": i, "unit": was[i]["unit"], "anchor": was[i].get("anchor"), "was": was[i].get("was"), **more(was[i])} for i in went])
     return box["old"], box["new"]
 
 
@@ -786,6 +792,21 @@ def follow(d: Doc, st: dict, old: list[dict], new: list[dict], moved: dict | Non
                 if changed or pos["st"] == "changed":
                     e["was"] = c["was"] or c["anchor"].get("view") or c["anchor"]["quote"]
                 out.append(e)
+    nparts, rows = {p["key"]: p for p in new}, {}
+    for l in st.get("looks", []):                              # 「查过」的记录也跟着走：条目换了名字、标题在这里改了，或者表格里那一行换了名字
+        if l["id"] in skip:
+            continue
+        o, unit, e = okeys.get(l["unit"]), moved.get(l["unit"], l["unit"]), {}
+        n = nparts.get(unit)
+        if o and n and l["title"] == look_title(o) != look_title(n):      # 记的就是这一条，标题是在工具里改的：还是它，记下新标题
+            e["title"] = look_title(n)
+        if o and n and l["row"] and not l["lost"]:
+            if (l["unit"], l["row"]) not in rows:              # 同一行查过很多次：只算一遍
+                rows[l["unit"], l["row"]] = row_after(l["row"], o["raw"], n["raw"])
+            row = rows[l["unit"], l["row"]]
+            e.update({"lost": True} if row is None else {"row": row} if row != row_key(l["row"]) else {})
+        if unit != l["unit"] or e:
+            out.append({"id": core.new_id("n"), "at": core.now(), "by": "tool", "t": "anchor", "to": l["id"], "unit": unit, **({"lost": True} if l["lost"] else {}), **e})
     done = {e["to"] for e in out} | set(skip)
     for x in st["comments"] + st["hidden"] + [s for s in st["suggestions"] if s["state"] == "open"]:      # 还写着 1.1 版的旧名字：趁标题没变先记成新名字
         if x.get("alias") and x["id"] not in done:
@@ -1333,7 +1354,8 @@ def insert_after(d: Doc, key: str, base: str, line: int, md: str) -> None:
 # ---------------------------------------------------------------- 批注和建议
 
 def comment(d: Doc, by: str, unit: str, text: str, start: int | None = None, end: int | None = None,
-            base: str | None = None, view_: str | None = None, cid: str | None = None, ask: bool = False, mark: bool = False) -> dict:
+            base: str | None = None, view_: str | None = None, cid: str | None = None, ask: bool = False, mark: bool = False,
+            tags: list | None = None) -> dict:
     with WLOCK:
         st = load(d)
         p = st["parts"][_need(st["parts"], unit)]
@@ -1343,9 +1365,10 @@ def comment(d: Doc, by: str, unit: str, text: str, start: int | None = None, end
                 raise NoteError("正文刚刚变过，请重新选一下。你写的字还在", 409, code="conflict")
             a = make_anchor(p["raw"], start, end, view_)
         text = clean_text(text)
-        if mark and (a is None or text):
+        tags = known_tags(tags)
+        if mark and (a is None or text or tags):
             raise NoteError("标记要选中几个字，不带文字")
-        if not mark and not text.strip():
+        if not mark and not text.strip() and not tags:         # 只点了快捷标签、一个字没写，也算一条批注
             raise NoteError("批注是空的")
         if cid:
             if not re.fullmatch(r"c-[\w-]{6,40}", cid):
@@ -1353,12 +1376,16 @@ def comment(d: Doc, by: str, unit: str, text: str, start: int | None = None, end
             old = next((e for e in st["events"] if e["id"] == cid), None)
             if old:                                             # 同一条重发：不重复添加；在另一个窗口里又添了字，就当成修改
                 have = next((c for c in st["comments"] if c["id"] == cid), None)
-                if have and have["text"] != text:
+                if have and text.strip() and have["text"] != text:
                     d.event("edit", by, to=cid, text=text)
+                for t in tags if have else []:
+                    if t not in have["tags"]:
+                        d.event("tag", by, to=cid, tag=t, on=True)
                 if have and ask and not have["ask"]:
                     d.event("ask", by, to=cid, ask=True)
                 return old
-        return d.event("comment", by, id=cid, unit=unit, anchor=a, text=text, **({"ask": True} if ask else {}), **({"mark": True} if mark else {}))
+        return d.event("comment", by, id=cid, unit=unit, anchor=a, text=text, **({"ask": True} if ask else {}), **({"mark": True} if mark else {}),
+                       **({"tags": tags} if tags else {}))
 
 
 def reanchor(d: Doc, cid: str, unit: str, start: int, end: int, base: str, view_: str | None) -> None:
@@ -1465,6 +1492,8 @@ def suggest_label(d: Doc, by: str, unit: str, value: str, why: str, row: str | N
     if row:
         lines = raw.split("\n")
         hit = [n for n, l in enumerate(lines) if row in l and label_column(raw, n) >= 0]
+        if len(hit) != 1 and row_line(raw, row) >= 0:           # mdnote lookups 里写的那一行的名字：一模一样的只有一行，就是它
+            hit = [row_line(raw, row)]
         if len(hit) != 1:
             raise NoteError(f"「{row}」对应到 {len(hit)} 行，应该正好 1 行（表格最后要有「标签」一列）")
         return suggest(d, by, unit, lines[hit[0]], row_with_label(lines[hit[0]], label_column(raw, hit[0]), value), why)
@@ -1481,6 +1510,271 @@ def suggest_delete(d: Doc, by: str, unit: str, why: str, re_: str = "") -> dict:
     if not st["parts"][i]["level"]:
         raise NoteError("文件开头不能整段删除")
     return d.event("suggest", by, kind="delete", unit=unit, old="", new="", why=clean_text(why, 2000), base=tree_hash(st["parts"], i), **_again(st, unit, re_))
+
+
+# ---------------------------------------------------------------- 「查过」和批注上的快捷标签
+# 记的都是这份小抄的事：哪一条被翻出来查过几次、哪几天，哪里找不到、看不懂、缺一步。不记人学得怎么样，不打分。
+# 三种记录（look、lookoff、tag）都只是往批注文件里追加一行；1.2 版不认识它们，读到就跳过，别的照常。
+
+TAGS = ("找不到", "看不懂", "缺一步")                      # 批注上的快捷标签，只有这三个
+TAG_TIPS = ("想查的东西，在这里没找到", "找到了，可是写的没看懂", "中间少了一步，接不上")      # 页面上鼠标停在标签上时说的话
+TWICE = 2.0                                                # 同一处在这么多秒之内又点了一次「查过」，只算一次
+
+
+def tags_of(x) -> list[str]:
+    """记录里写着的快捷标签：只留认识的，按固定的顺序。"""
+    return [t for t in TAGS if isinstance(x, list) and t in x]
+
+
+def known_tags(x) -> list[str]:
+    if x is not None and (not isinstance(x, list) or any(t not in TAGS for t in x)):
+        raise NoteError("快捷标签只有：" + "、".join(TAGS))
+    return tags_of(x)
+
+
+def _local(at) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(str(at).replace("Z", "+00:00")).astimezone()
+    except ValueError:
+        return None
+
+
+def day(at) -> str:
+    """记录上写的是世界时；「哪一天」按这台电脑的时区算。"""
+    t = _local(at)
+    return t.strftime("%Y-%m-%d") if t else str(at)[:10]
+
+
+def look_title(p: dict) -> str:
+    """条目标题里编号后面的字。记「查过」时一起记下：以后编号还是这个、标题却不是这个了，就知道已经不是那一条。"""
+    return unicodedata.normalize("NFC", p["title"][len(p["id"] or ""):].strip(" \t·:："))
+
+
+def row_key(name: str) -> str:
+    """一行的名字用几格拼成时，格子之间一律写成「 | 」。别的程序把表格重新对齐、只动了空格，名字不变。"""
+    return " | ".join(x.strip() for x in re.split(r"(?<!\\)\|", name))
+
+
+def label_rows(raw: str) -> list[tuple[int, str, str, tuple]]:
+    """一段里能单独带标签的那些行：(行号, 第一格, 标签之外的那几格用「 | 」连起来, 第一格和标签之外的各格)。"""
+    out = []
+    for n, line in enumerate(raw.split("\n")):
+        if "|" not in line:
+            continue
+        col, cells = label_column(raw, n), row_cells(line)
+        side = (cells[:col] or cells[col + 1:]) if 0 <= col < len(cells) else []
+        if side:
+            rest = tuple(line[a:b].strip() for k, (a, b) in enumerate(cells) if k != col and (a, b) != side[0])
+            out.append((n, line[side[0][0]:side[0][1]].strip(), " | ".join(line[a:b].strip() for a, b in side), rest))
+    return out
+
+
+def row_line(raw: str, name: str, rows: list | None = None) -> int:
+    """名字说的是哪一行（段内行号）：正好有一行的第一格、或者标签之外的那几格，和它一模一样。对不上或不止一行就是 -1，不去猜。"""
+    name = row_key(name)
+    hit = [r[0] for r in (label_rows(raw) if rows is None else rows) if name in r[1:3]]
+    return hit[0] if len(hit) == 1 else -1
+
+
+def row_name(raw: str, line: int, rows: list | None = None) -> str:
+    """给一行起个名字：第一格的字；第一格分不清是哪一行时，用标签之外的那几格。"""
+    rows = label_rows(raw) if rows is None else rows
+    me = next((r for r in rows if r[0] == line), None)
+    if me is None:
+        raise NoteError("这一行不能单独记：它不在带「标签」一列的表格里", 409)
+    for name in me[1:3]:
+        if name and row_line(raw, name, rows) == line:
+            return name
+    raise NoteError("这一行和别的行写得一样，分不清是哪一行，所以没有记")
+
+
+def row_after(name: str, old: str, new: str) -> str | None:
+    """在工具里改过这一段以后，原来叫 name 的那一行现在叫什么。old、new 是这一段改动前后的原文。
+    还叫 name：返回 name（这个名字现在哪一行都对不上时也是：以后名字回来了还认）。只是换了名字：返回新名字。
+    None：这个名字现在是另一行的了，原来那一行又认不出来——这些记录不能再按名字算到谁头上。
+    认一行靠的是位置和别的格子里一模一样的字，不按「差不多」去猜；拿不准就宁可说对不上。
+    「认得出的格子」指：原来这一列里只有这一行写着的字，现在原样还在。每一行都写着一样的字（比如出处都是同一本讲义）的格子，说明不了是哪一行。
+    - 名字还在：就是它。除非那一行换了位置、别的格子也变了，里面倒有原来另一行的认得出的格子（或者别的格子和另一行整个一样），
+      而那另一行的名字现在不指着它原来的内容了——那是名字被另一行接走了。
+    - 名字不在了（或者被接走了）：只在行数没变时，看原来的位置。位置上是一个以前没有的名字：别的格子一字没动、或者有一格认得出的格子还在
+      （名字是几格拼成的那种行，第一格没动也算），是它改了名字。位置上的名字以前就有：要别的格子全都没动，而且不是原来叫那个名字的一行
+      整行搬过来的，才算。只有名字和标签两列的表格没有别的格子可对，改了名字就接不上。"""
+    name, a, b = row_key(name), label_rows(old), label_rows(new)
+    at = lambda raw, rows, n: next((i for i, r in enumerate(rows) if r[0] == row_line(raw, n, rows)), -1)
+    k = at(old, a, name)
+    if k < 0:
+        return name
+
+    def named(raw, rows, r):
+        try:
+            return row_name(raw, r[0], rows)
+        except NoteError:
+            return None
+    once = collections.Counter((i, c) for m in a for i, c in enumerate(m[3]) if c)
+    kept = lambda m, y: any(c and c == d and once[i, c] == 1 for i, (c, d) in enumerate(zip(m[3], y[3])))      # 原来只有 m 这一行写着的字，y 里原样还在
+    whole = lambda m, y: any(m[3]) and m[3] == y[3]
+    r, same, q = a[k], len(a) == len(b), at(new, b, name)
+    if q >= 0:
+        left = lambda m: (n := named(old, a, m)) is None or (i := at(new, b, n)) < 0 or b[i][3] != m[3]      # 那一行原来的名字，现在不指着同样的内容了
+        if (same and q == k) or b[q][3] == r[3] or kept(r, b[q]) or not any(m is not r and (whole(m, b[q]) or kept(m, b[q])) and left(m) for m in a):
+            return name
+    if same:
+        now = named(new, b, b[k])
+        w = at(old, a, now) if now else -1
+        if now and now != name and (whole(r, b[k]) or kept(r, b[k]) or bool(r[1]) and r[1] == b[k][1] if w < 0 else whole(r, b[k]) and r[3] != a[w][3]):
+            return now
+    return None if q >= 0 else name
+
+
+def lookups(ev: list[dict]) -> list[dict]:
+    """还算数的「查过」记录，按时间排。取消过的不算，但那一行记录还在文件里。
+    title：记的时候条目的标题（没有这一项的是早先的记录，只按编号认）。lost：在工具里改表格时，这一行的名字给了另一行，对不上了。"""
+    looks = {}
+    text = lambda x: x if isinstance(x, str) else None
+    for e in ev:
+        t, to = e["t"], text(e.get("to"))
+        if t == "look" and isinstance(e.get("unit"), str):
+            looks[e["id"]] = {"id": e["id"], "at": str(e.get("at", "")), "unit": e["unit"], "row": text(e.get("row")) or None, "title": text(e.get("title")), "lost": False}
+        elif t == "lookoff" and to in looks:
+            looks[to]["off"] = True
+        elif t == "anchor" and to in looks and isinstance(e.get("unit"), str):      # 条目或那一行换了名字、标题在工具里改了；撤销时再写一条放回去
+            looks[to].update(unit=e["unit"], lost=bool(e.get("lost")))
+            if "row" in e:
+                looks[to]["row"] = text(e["row"]) or None
+            if text(e.get("title")) is not None:
+                looks[to]["title"] = e["title"]
+    return [l for l in looks.values() if not l.get("off")]
+
+
+WHY = {"gone": "这一段现在不在文件里了", "title": "编号还在，标题换了", "row": "表格的这一行现在没有了", "mixed": "改表格的时候，这一行的名字给了另一行，对不上了"}
+
+
+def look_groups(looks: list[dict], parts: list[dict]) -> list[dict]:
+    """按条目、按行合起来。here：现在还找得到原处。找不到的照样留着（here 是 False，why 说为什么），一条不丢，也不算到别人头上：
+    gone 编号没有了；title 编号还在、标题不是记的时候那个了；row 表格的那一行没有了；mixed 那一行的名字给了另一行。
+    title：找得到的是现在的标题，找不到的是记的时候的标题（早先的记录没有记，是 None）。"""
+    by, rows = {}, {}
+    for l in looks:
+        i, line, name, why = index(parts, l["unit"]), None, l["row"] and row_key(l["row"]), None
+        if i < 0:
+            why = "gone"
+        elif l["title"] is not None and l["title"] != look_title(parts[i]):
+            why = "title"
+        elif name and l["lost"]:
+            why = "mixed"
+        elif name:
+            raw = parts[i]["raw"]
+            if l["unit"] not in rows:
+                rows[l["unit"]] = label_rows(raw)
+            line = row_line(raw, name, rows[l["unit"]])
+            if line < 0:
+                why = "row"
+            else:                                              # 记的时候的名字还认得出是哪一行：报现在的名字，同一行的合在一起
+                try:
+                    name = row_name(raw, line, rows[l["unit"]])
+                except NoteError:
+                    pass
+        here = why is None
+        title = look_title(parts[i]) if i >= 0 and why != "title" else l["title"]
+        g = by.setdefault((l["unit"], line, True) if here else (l["unit"], name, False, why, title),
+                          {"unit": l["unit"], "row": name, "line": line if here else None, "here": here, "why": why, "title": title, "n": 0, "days": {}})
+        if why == "title":
+            g["now"] = look_title(parts[i])
+        g["n"] += 1
+        g["days"][day(l["at"])] = g["days"].get(day(l["at"]), 0) + 1
+    return [{**g, "days": [list(x) for x in sorted(g["days"].items())]} for g in by.values()]
+
+
+def looks_view(st: dict) -> dict:
+    """给页面的：looks 是现在找得到原处的，按条目、按行；looks_lost 是编号还在、却对不上的次数（标题换过，或者表格的那一行不在了），按编号。"""
+    gs, lost = look_groups(st["looks"], st["parts"]), {}
+    for g in gs:
+        if not g["here"] and g["why"] != "gone":
+            lost[g["unit"]] = lost.get(g["unit"], 0) + g["n"]
+    return {"looks": [{k: g[k] for k in ("unit", "row", "line", "here", "n", "days")} for g in gs if g["here"]], "looks_lost": lost}
+
+
+def look_table(st: dict, since: str | None = None) -> dict:
+    """mdnote lookups 和 mdnote show 用的表：每个条目、每一行查过几次、分在几天、最近是哪天，它上面的批注点过哪些快捷标签。
+    items 是现在找得到原处的，按正文的顺序；lost 是原处已经不在的，每一项多一个 why 说为什么。"""
+    parts, table = st["parts"], {}
+
+    def cell(unit, row, line, why=None, title=None, now=None):
+        if why is None:
+            title = look_title(parts[index(parts, unit)])
+        return table.setdefault((unit, line, True) if why is None else (unit, row, False, why, title), {
+            "unit": unit, "title": title, "row": row, "line": line, "here": why is None, "count": 0, "days": 0, "last": None, "tags": {t: 0 for t in TAGS},
+            **({} if why is None else {"why": WHY[why] + (f"，现在是「{now}」" if why == "title" else "")})})
+    for g in look_groups([l for l in st["looks"] if not since or day(l["at"]) >= since], parts):
+        cell(g["unit"], g["row"], g["line"], g["why"], g["title"], g.get("now")).update(count=g["n"], days=len(g["days"]), last=g["days"][-1][0])
+    for c in st["comments"]:                                   # 每条批注只算在一处：选中的字在表格的某一行里就算那一行，不然算整个条目
+        if not c["tags"] or (since and day(c["at"]) < since):
+            continue
+        unit, row, line = c["pos"].get("unit"), None, None
+        if unit is not None and "s" in c["pos"]:
+            raw = parts[index(parts, unit)]["raw"]
+            line = raw[:c["pos"]["s"]].count("\n")
+            try:
+                row = row_name(raw, line)
+            except NoteError:
+                line = None
+        if unit is None:                                       # 批注原来在的那一段不在了：和那一段留下的「查过」记在同一行
+            x = next((x for x in table.values() if not x["here"] and x["unit"] == c["unit"] and x["row"] is None and x["why"].startswith(WHY["gone"])), None) or cell(c["unit"], None, None, "gone")
+        else:
+            x = cell(unit, row, line)
+        for t in c["tags"]:
+            x["tags"][t] += 1
+    order = lambda x: (index(parts, x["unit"]), -1 if x["line"] is None else x["line"])
+    strip = lambda x: {k: v for k, v in x.items() if k not in ("here", "line")}
+    return {"items": [strip(x) for x in sorted((x for x in table.values() if x["here"]), key=order)],
+            "lost": [strip(x) for x in sorted((x for x in table.values() if not x["here"]), key=lambda x: (x["unit"], x["row"] or ""))]}
+
+
+def look(d: Doc, by: str, unit: str, line: int | None = None, base: str | None = None) -> dict:
+    """记一次「查过」：这一条（line 是段内行号时，表格里的这一行）被翻出来看过一次。不动正文，「编辑」关着也能记。"""
+    with WLOCK:
+        st = load(d)
+        p = st["parts"][_need(st["parts"], unit)]
+        if not core.is_item(p):
+            raise NoteError("「查过」只记在带编号的条目和公式表的行上")
+        row = None
+        if line is not None:
+            if isinstance(line, bool) or not isinstance(line, int):
+                raise NoteError("行号不对")
+            if base != p["hash"]:
+                raise NoteError("这一段刚刚变过，请再点一次", 409, code="conflict")
+            row = row_name(p["raw"], line)
+        last = next((l for l in reversed(st["looks"]) if l["unit"] == unit and l["row"] == row), None)
+        a, b = _local(last["at"]) if last else None, _local(core.now())
+        if a and 0 <= (b - a).total_seconds() < TWICE:         # 手抖点了两下：只算一次
+            return last
+        return d.event("look", by, unit=unit, title=look_title(p), **({"row": row} if row else {}))
+
+
+def unlook(d: Doc, by: str, to: str) -> dict:
+    """点错了：这一次不算。追加一条「取消」，原来那条不删。"""
+    with WLOCK:
+        ev = d.events()[0]
+        if not any(e["t"] == "look" and e["id"] == to for e in ev):
+            raise NoteError("没有这一次「查过」的记录")
+        return next((e for e in ev if e["t"] == "lookoff" and e.get("to") == to), None) or d.event("lookoff", by, to=to)
+
+
+def tag(d: Doc, by: str, to: str, name: str, on: bool = True) -> dict | None:
+    """给一条批注添上或去掉一个快捷标签。"""
+    if name not in TAGS:
+        raise NoteError("快捷标签只有：" + "、".join(TAGS))
+    with WLOCK:
+        c = next((c for c in load(d)["comments"] if c["id"] == to), None)
+        if c is None:
+            raise NoteError(f"没有 {to} 这一条批注")
+        if c["mark"]:
+            raise NoteError("这是标的重点，不是批注，不能加快捷标签")
+        if (name in c["tags"]) == bool(on):
+            return None                                        # 已经是这样了
+        if not on and not c["text"].strip() and c["tags"] == [name]:
+            raise NoteError("这条批注只有这一个标签，去掉就空了。不要了就删掉这条批注", 409)
+        return d.event("tag", by, to=to, tag=name, on=bool(on))
 
 
 # ---------------------------------------------------------------- 图片

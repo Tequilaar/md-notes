@@ -455,6 +455,7 @@ function draw() {
     docEl.replaceChildren(h('div' + (R.deep(d.parts, d.sheet) ? '.deep' : ''), {}, top));
   }
   for (const f of Object.keys(S.drafts)) if (f.startsWith('add:')) placeForm(f);
+  lookMarks();
   folds(); marks(); outline(); syncCards(); head(); notices(); focus(); layout();
 }
 function keepFocus() {
@@ -799,6 +800,61 @@ function band(rs) {
   return out;
 }
 
+/* ---------------------------------------------------------------- 「查过」和批注上的快捷标签
+   「查过」：翻到这一条（或公式表的这一行）查了一次，就点一下。只记次数和日期，不改正文，所以「编辑」关着也能点。
+   按钮的位置一直留着：没记过的时候看不见，鼠标移上来才出现。所以它出现、数字变多，都不会把字挤走，标题那一行也不会变高。
+   哪里能记、记了几次、是哪几天，都是服务器算好放在 S.doc.looks 里的；快捷标签有哪几个在 S.doc.tags 里。
+   S.doc.looks_lost：编号还在、却对不上的次数（这一条的标题在工具外面换过，或者表格的那一行不在了）。不算在数字里，只在条目的悬停提示里说一声。 */
+const lookOf = (unit, line) => (S.doc.looks || []).find(l => l.unit === unit && (line === null ? l.row === null : l.line === line));
+function lookSet(b, unit, line) {
+  const l = lookOf(unit, line), n = l ? l.n : 0, text = n ? '查过 ' + n : '查过', days = n ? l.days.slice(-10) : [], off = line === null && (S.doc.looks_lost || {})[unit] || 0;
+  const tip = (n ? `查过 ${n} 次：${l.days.length > days.length ? `更早的还有 ${l.days.length - days.length} 天，最近是 ` : ''}${days.map(([d, k]) => d + (k > 1 ? `（${k} 次）` : '')).join('、')}。又查了一次，就再点一下` : '翻到这里查了一次，就点一下：只记次数和日期，不改正文')
+    + (off ? `。另有 ${off} 次是以前记在这个编号下面的，现在对不上了（标题换过，或者表格里的那一行不在了），没有算进来；记录没有丢，让 AI 运行 mdnote lookups 能看到` : '');
+  if (b.textContent !== text) b.textContent = text;
+  if (b.title !== tip) b.title = tip;
+  b.classList.toggle('has', n > 0);
+}
+const lookBtn = (unit, line) => h('button.lk.no', { type: 'button', onclick: () => look(unit, line) });
+function lookMarks() {                                       /* 每次画完正文都补一遍：条目的放在标题那一行的右边，表格行的放在那一行的标签旁边 */
+  for (const p of S.doc.parts) {
+    const n = nodes.get(p.key);
+    if (!n || !isItem(p)) continue;
+    let b = n.hd.querySelector(':scope > .lk');
+    if (!b) { b = lookBtn(p.key, null); const t = n.hd.querySelector(':scope > .tools'); if (t) t.before(b); else n.hd.append(b); }
+    lookSet(b, p.key, null);
+    for (const c of n.bd.querySelectorAll('td.lc > .chip[data-row]')) {
+      let r = c.parentElement.querySelector('.lk');
+      if (!r) { r = lookBtn(p.key, +c.dataset.row); c.after(r); }
+      lookSet(r, p.key, +c.dataset.row);
+    }
+  }
+}
+async function look(unit, line) {
+  let j;
+  try { j = await act('/api/look', line === null ? { unit } : { unit, row: line, base: partOf(unit).hash }); } catch (e) { toast(e.msg); if (e.status === 409) refresh(); return; }
+  const l = lookOf(unit, line);
+  $('#toast').querySelectorAll('[data-lk]').forEach(e => e.drop());      /* 只留最近一条的「撤销」 */
+  const off = () => run('/api/unlook', { id: j.id }, () => toast('这一次不算了')), t = toast(`记下了：${unit}${l && l.row ? `「${l.row}」这一行` : ''} 查过一次`, '撤销', off);
+  t.dataset.lk = j.id; t.dataset.at = S.doc.undo_id || ''; t.back = () => { t.drop(); off(); };
+}
+/* ⌘Z 撤销的是最近做的那一件事：刚点的「查过」的提示还在，之后又没有改过正文，撤的就是这一次「查过」，不去动更早改的正文 */
+const lastLook = () => { const t = S.doc && $('#toast').querySelector('[data-lk]'); return t && t.dataset.at === (S.doc.undo_id || '') ? t : null; };
+/* 三个快捷标签：点一下选上，再点一下去掉，可以选几个。has() 现在选了哪些；flip(名字, 按钮) 点了以后做什么 */
+const tagBar = (has, flip) => h('div.tags', { role: 'group', 'aria-label': '快捷标签' }, (S.doc.tags || []).map(t => h('button.tg', { type: 'button', title: t.tip, 'aria-pressed': String(has().includes(t.name)), onclick: e => flip(t.name, e.currentTarget) }, t.name)));
+const draftTags = k => (S.drafts[k] && S.drafts[k].tags) || [];
+function newTags(c) {                                        /* 还没保存的批注：记在草稿里，和字一起存 */
+  return tagBar(() => draftTags(c.id), (t, b) => {
+    const now = draftTags(c.id), next = now.includes(t) ? now.filter(x => x !== t) : [...now, t];
+    draft(c.id, { tags: next }); b.setAttribute('aria-pressed', String(next.includes(t)));
+    c.el.querySelector('textarea')?.focus({ preventScroll: true });
+  });
+}
+function cardTags(d, on) {                                   /* 已经保存的批注：平时只显示选了的；点开这张卡片，三个都在，随时添上或去掉 */
+  const has = d.tags || [];
+  if (on) return tagBar(() => has, t => run('/api/tag', { to: d.id, tag: t, on: !has.includes(t) }));
+  return has.length ? h('div.tags', {}, has.map(t => h('span.tg', {}, t))) : null;
+}
+
 /* ---------------------------------------------------------------- 批注卡 */
 const cards = new Map();
 const row = s => labelRow(s) ? (partOf(s.unit) || {}).label || '待定' : '';      /* 这一行没写标签时，跟着条目 */
@@ -873,11 +929,13 @@ const lostNote = (c, d) => c.kind === 'com' && d.anchor && c.s === undefined ? h
 
 const VIEW = {
   new: (c, d) => [h('div.who', {}, h('span', {}, d.lost ? '原文变了，请重新选位置' : d.s === undefined ? '批注整段' : '新批注'), d.lost ? btn('重新选', () => moving(c.id), 'bare') : null),
-    ...field(c.id, '打字、听写，或 ⌘V 贴图', () => saveNew(c.id), () => { if (!(S.drafts[c.id].text || '').trim()) { draft(c.id, null); draw(); } else c.el.querySelector('textarea').blur(); }),
+    ...field(c.id, '打字、听写，或 ⌘V 贴图', () => saveNew(c.id), () => { if (!(S.drafts[c.id].text || '').trim() && !draftTags(c.id).length) { draft(c.id, null); draw(); } else c.el.querySelector('textarea').blur(); }),
+    newTags(c),
     h('div.act', {}, btn('保存', () => saveNew(c.id), 'main', { title: '写给自己看的，AI 不会来回答' }), btn('问 AI', () => saveNew(c.id, true), '', { title: '保存，并且要 Claude 或 Codex 回答' }), btn('放弃', () => { const x = S.drafts[c.id]; draft(c.id, null); draw(); if ((x.text || '').trim()) toast('已放弃', '找回来', () => { draft(c.id, x); draw(); }); }), h('kbd', {}, '⌘↩ 保存'))],
   com: (c, d, on) => {
     const out = [who(d, d.status === 'answered' ? h('span.dot', { title: '有新回答，等你看' }) : null, d.status === 'open' ? h('span.tag', {}, '问 AI') : null, own(d, c), d.status === 'note' ? null : d.status === 'resolved' ? btn('重新打开', () => run('/api/state', { to: d.id, state: 'open' }), 'bare') : btn('✓', e => { e.stopPropagation(); run('/api/state', { to: d.id, state: 'resolved' }, () => toast('已解决', '撤销', () => run('/api/state', { to: d.id, state: 'open' }))); }, 'bare', { title: '解决了，收起来', 'aria-label': '标为已解决' })), lostNote(c, d),
-      d.pos.st === 'changed' || d.was ? h('div.q', {}, `原来写的是「${(d.was || d.anchor.view || d.anchor.quote).slice(0, 80)}」`) : null, words(d)];
+      d.pos.st === 'changed' || d.was ? h('div.q', {}, `原来写的是「${(d.was || d.anchor.view || d.anchor.quote).slice(0, 80)}」`) : null,
+      d.text || !(d.tags || []).length || S.drafts['e:' + d.id] ? words(d) : null, cardTags(d, on)];      /* 只点了快捷标签、没写字的：不画一条空话 */
     for (const r of d.replies) out.push(h('div.re', {}, who(r, own(r, c)), words(r)));
     if (on || S.drafts['r:' + d.id]) { const send = () => saveReply(d.id); out.push(h('div.re.in', {}, ...field('r:' + d.id, d.status === 'note' ? '再补一句…' : '回复…', send))); }
     if (on && d.status === 'note') out.push(h('div.act', {}, btn('问 AI', () => run('/api/ask', { to: d.id, ask: true }), 'bare', { title: '要 Claude 或 Codex 回答这一条' })));
@@ -910,11 +968,11 @@ function diff(a, b) {                                       /* 按行比较，�
   return out;
 }
 const saveNew = (k, ask) => once(k, async () => {
-  const x = S.drafts[k], p = partOf(x.unit);
-  if (!(x.text || '').trim()) { draft(k, null); return draw(); }
+  const x = S.drafts[k], p = partOf(x.unit), tags = x.tags || [];
+  if (!(x.text || '').trim() && !tags.length) { draft(k, null); return draw(); }
   if (x.lost) throw { msg: '原文变了，先重新选一下位置' };
   const cp = x.s === undefined ? {} : { start: toCP(p.raw, x.s), end: toCP(p.raw, x.e), base: x.base, view: x.view };
-  const j = await call('/api/comment', { f: S.id, id: k.slice(4), unit: x.unit, text: x.text, ask: !!ask, ...cp });
+  const j = await call('/api/comment', { f: S.id, id: k.slice(4), unit: x.unit, text: x.text || '', ask: !!ask, tags, ...cp });
   draft(k, null); const was = S.active && S.active.id === k; take(j.doc);
   if (was && cards.get(j.id)) pick(cards.get(j.id));
 });
@@ -1281,6 +1339,7 @@ document.addEventListener('keydown', e => {
   if (e.isComposing) return;
   if (e.metaKey && e.altKey && e.code === 'KeyM') { e.preventDefault(); probe(); if (S.sel) compose(S.sel); }
   else if (e.key === 'Escape') { closeMenu(); if (slim.matches) showToc(false, true); hidePop(); if (S.tray) drop(); S.move = null; if (S.active && !inField(e.target)) pick(null); }
+  else if (e.metaKey && !e.shiftKey && !e.altKey && e.key === 'z' && S.doc && !inField(e.target) && lastLook()) { e.preventDefault(); lastLook().back(); }
   else if (e.metaKey && !e.shiftKey && !e.altKey && e.key === 'z' && S.doc && S.doc.undo && !inField(e.target)) { e.preventDefault(); undo(S.doc.undo_id, `撤销了「${S.doc.undo}」`); }
   else if (e.metaKey && e.key === 'k' && S.doc) { e.preventDefault(); $('#bar input').focus(); }
 });

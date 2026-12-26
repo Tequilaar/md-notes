@@ -279,6 +279,57 @@ class OldReader(unittest.TestCase):
         self.assertEqual(v["comments"][0]["replies"][0]["text"], "因为……")
         self.assertEqual(v["notes"], [])
 
+    def test_old_code_skips_lookups_and_tags_without_losing_them(self):
+        """1.3 新加的三种记录（look、lookoff、tag）和跟着改名的那一行：1.2 读到就跳过，别的照常；它接着写，这些记录一行不少。"""
+        d = core.Doc(self.p)
+        core.remember(d)
+        ops.view(d)
+        raw = lambda k: next(p for p in ops.view(d)["parts"] if p["key"] == k)
+        row = next(n for n, l in enumerate(raw("L-01")["raw"].split("\n")) if "否定 ∀" in l)
+        a = ops.look(d, "user", "L-02")["id"]
+        b = ops.look(d, "user", "L-01", row, raw("L-01")["hash"])["id"]
+        ops.unlook(d, "user", a)
+        t = ops.look(d, "user", "L-03")["id"]
+        ops.save(d, "L-01", raw("L-01")["hash"], raw("L-01")["raw"].replace("| 否定 ∀ |", "| 全称的否定 |").rstrip("\n"))      # 那一行改了名字：多一条跟着走的记录
+        ops.save(d, "L-03", raw("L-03")["hash"], raw("L-03")["raw"].replace("L-03 另一条", "L-03 改了标题的一条").rstrip("\n"))      # 条目的标题在工具里改了：也多一条，带着新标题
+        row = next(n for n, l in enumerate(raw("L-01")["raw"].split("\n")) if "否定 ⇒" in l)
+        m = ops.look(d, "user", "L-01", row, raw("L-01")["hash"])["id"]
+        ops.save(d, "L-01", raw("L-01")["hash"], "\n".join(l.replace("| 否定 ∃ |", "| 否定 ⇒ |") for l in raw("L-01")["raw"].split("\n") if "否定 ⇒" not in l).rstrip("\n"))      # 删了一行，它的名字给了另一行：多一条「对不上了」
+        c = ops.comment(d, "user", "L-02", "这一步怎么来的？", 10, 14, ask=True, tags=["缺一步"])["id"]
+        only = ops.comment(d, "user", "L-02", "", tags=["找不到", "看不懂"])["id"]
+        ops.tag(d, "user", c, "看不懂")
+        ops.tag(d, "user", only, "找不到", False)
+        new = lambda: [json.loads(l) for l in d.log.read_text(encoding="utf-8").splitlines()]
+        mine = lambda: [e for e in new() if e["t"] in ("look", "lookoff", "tag") or e["t"] == "anchor" and e["to"] in (b, t, m) or e.get("tags")]
+        wrote = mine()
+        self.assertEqual(sorted({e["t"] for e in wrote}), ["anchor", "comment", "look", "lookoff", "tag"])
+        self.assertTrue(all("title" in e for e in wrote if e["t"] == "look"), "每一次「查过」都记着当时的标题")
+        self.assertEqual([{k: e[k] for k in ("row", "title", "lost") if k in e} for e in wrote if e["t"] == "anchor"],
+                         [{"row": "全称的否定"}, {"title": "改了标题的一条"}, {"lost": True}], "跟着走的三种记法都写下了")
+        before = ops.view(d)
+        for cmd in (("check",), ("show",), ("show", "L-02"), ("todo",)):
+            rc, out = oldreader.run(self.code, self.data, cmd[0], str(self.p), *cmd[1:])
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("读不出来", out)
+            self.assertNotIn("Traceback", out)
+        self.assertIn("这一步怎么来的？", out)
+        old = oldreader.view(self.code, self.data, self.p)             # 1.2 的页面：批注都在，正文一样，没有报坏行
+        self.assertEqual(old["problems"], [])
+        self.assertEqual([x["id"] for x in old["comments"]], [c, only])
+        self.assertEqual([(x["text"], x["status"]) for x in old["comments"]], [("这一步怎么来的？", "open"), ("", "note")])
+        self.assertEqual([p["raw"] for p in old["parts"]], [p["raw"] for p in before["parts"]])
+        rc, out = oldreader.run(self.code, self.data, "reply", "--by", "codex", str(self.p), c, inp="少写了一步，见下一行。")
+        self.assertEqual(rc, 0, out)
+        rc, out = oldreader.run(self.code, self.data, "reply", "--by", "codex", str(self.p), only, inp="在 L-03 里。")      # 只有标签的那条，1.2 也回得了
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(mine(), wrote, "旧代码写过以后，新加的记录一行不少、一字不差")
+        v = ops.view(d)                                               # 旧代码写完，新代码接着读
+        self.assertEqual(v["looks"], before["looks"])
+        self.assertEqual({(g["unit"], g["row"]): g["n"] for g in v["looks"]}, {("L-01", "全称的否定"): 1, ("L-03", None): 1})
+        self.assertEqual(v["looks_lost"], {"L-01": 1})
+        self.assertEqual([(x["tags"], len(x["replies"])) for x in v["comments"]], [(["看不懂", "缺一步"], 1), (["看不懂"], 1)])
+        self.assertEqual(v["problems"], [])
+
     def test_helper_runs_the_old_version(self):
         rc, out = oldreader.run(self.code, self.data, "--help")
         self.assertEqual(rc, 0, out)

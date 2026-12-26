@@ -72,6 +72,38 @@ class Server(unittest.TestCase):
         self.assertEqual(self.j("POST", f"/api/image?f={self.d.id}", b"<svg/>")[0], 415)
         self.assertEqual(self.j("POST", f"/api/image?f=nope", PNG)[0], 404)
 
+    def test_lookups_and_tags(self):
+        """「查过」和快捷标签的三个地址：要令牌，回答里带着页面要的数据，缺东西时说一句人话。"""
+        f, md = self.d.id, self.p.read_text(encoding="utf-8")
+        self.assertEqual(self.req("POST", "/api/look", {"f": f, "unit": "L-03"}, token=False)[0], 403)
+        s, r = self.j("POST", "/api/look", {"f": f, "unit": "L-03"})
+        self.assertEqual((s, r["ok"], r["id"][:2]), (200, True, "l-"))
+        self.assertEqual([(g["unit"], g["row"], g["n"]) for g in r["doc"]["looks"]], [("L-03", None, 1)])
+        self.assertEqual(r["doc"]["looks_lost"], {})
+        self.assertEqual(sorted(r["doc"]["looks"][0]), ["days", "here", "line", "n", "row", "unit"], "页面用到的就是这几项")
+        self.assertEqual([t["name"] for t in r["doc"]["tags"]], list(ops.TAGS))
+        p = next(p for p in r["doc"]["parts"] if p["key"] == "L-01")
+        row = next(n for n, l in enumerate(p["raw"].split("\n")) if "否定 ∃" in l)
+        s, r2 = self.j("POST", "/api/look", {"f": f, "unit": "L-01", "row": row, "base": p["hash"]})
+        self.assertEqual((s, [(g["unit"], g["row"], g["line"]) for g in r2["doc"]["looks"]][-1]), (200, ("L-01", "否定 ∃", row)))
+        self.assertEqual(self.j("POST", "/api/look", {"f": f, "unit": "L-01", "row": row, "base": "旧的"})[0], 409)
+        for body in ({"f": f}, {"f": f, "unit": "L-02e1"}, {"f": f, "unit": "L-01", "row": "三", "base": p["hash"]}, {"f": f, "unit": ["L-03"]}):
+            s, e = self.j("POST", "/api/look", body)
+            self.assertIn(s, (400, 409), body)
+            self.assertTrue(e["error"] and "Traceback" not in e["error"])
+        s, r = self.j("POST", "/api/unlook", {"f": f, "id": r["id"]})
+        self.assertEqual((s, [g["unit"] for g in r["doc"]["looks"]]), (200, ["L-01"]))
+        self.assertEqual(self.j("POST", "/api/unlook", {"f": f, "id": "l-nope"})[0], 400)
+        s, r = self.j("POST", "/api/comment", {"f": f, "unit": "L-03", "text": "", "tags": ["缺一步"]})
+        self.assertEqual((s, r["doc"]["comments"][-1]["tags"], r["doc"]["comments"][-1]["text"]), (200, ["缺一步"], ""))
+        self.assertEqual(self.j("POST", "/api/comment", {"f": f, "unit": "L-03", "text": "x", "tags": ["别的"]})[0], 400)
+        s, t = self.j("POST", "/api/tag", {"f": f, "to": r["id"], "tag": "找不到", "on": True})
+        self.assertEqual((s, t["doc"]["comments"][-1]["tags"]), (200, ["找不到", "缺一步"]))
+        self.assertEqual(self.j("POST", "/api/tag", {"f": f, "to": r["id"], "tag": "找不到"})[0], 400)
+        self.assertEqual(self.p.read_text(encoding="utf-8"), md, "这几样都不动正文")
+        log = [json.loads(l) for l in self.d.log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([e["title"] for e in log if e["t"] == "look"], ["另一条", "公式表"], "每一次都记着当时的标题")
+
     def test_errors_are_sentences(self):
         for body in ({"f": self.d.id}, {"f": self.d.id, "unit": "nope", "text": "x"}, {"f": self.d.id, "unit": 5, "text": 3}):
             s, r = self.j("POST", "/api/comment", body)

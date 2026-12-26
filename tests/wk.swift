@@ -1,6 +1,6 @@
 // 在 Safari 的引擎（WKWebView）里用真的鼠标、键盘事件走一遍。用法：wk <网址> <截图.png>
 // 这些事件是直接交给网页视图的，不经过系统，所以不会动到正在用电脑的人的鼠标和键盘。也不碰剪贴板（贴图用页面里合成的事件）。
-// 窗口要在屏幕上页面才会排版，但它几乎全透明（0.01）、点不到、排在所有窗口后面，不会成为当前窗口；进程不上 Dock、不到最前面。
+// 窗口要在屏幕上页面才会排版，但它几乎全透明（0.01）、点不到、排在所有窗口后面，不会成为当前窗口；进程不上 Dock，系统也不许它到最前面。
 // 可以用 tests/quiet.swift 一边跑一边取样核对。
 import AppKit
 import WebKit
@@ -78,6 +78,35 @@ final class T: NSObject, WKNavigationDelegate {
         await press("#live .seg button", "全部")
         await press("[data-k=\"L-03\"] .chip"); await press(".menu button", "必抄"); check("改标签", await js("return document.querySelector('[data-k=\"L-03\"] .chip').textContent") as? String == "必抄")
         await press("[data-k=\"L-03\"] .chip"); await press(".menu button", "可删")
+        // 「查过」和快捷标签：点一下记一次，数字出来以后标题那一行和表格的行都不变高、字不挪动；撤销；只点标签也能存一条批注，卡片上还能再添再去
+        let geo = "const R=e=>{const r=e.getBoundingClientRect();return [r.left,r.top+scrollY,r.width,r.height].map(x=>Math.round(x*10)/10).join()},hd=document.querySelector('[data-k=\"L-03\"] > .hd'),t=document.querySelector('[data-k=\"L-01\"] table');return [hd,hd.querySelector('h3'),hd.querySelector('.chip'),hd.querySelector('.lk'),hd.querySelector('.tools'),...t.rows,...t.rows[1].cells].map(R).join('|')"
+        let lk = "const e=document.querySelector('[data-k=\"L-03\"] > .hd > .lk');return e.textContent+'|'+e.classList.contains('has')+'|'+getComputedStyle(e).opacity"
+        check("每个条目和表格里能单独带标签的行都有「查过」", await js("return [...document.querySelectorAll('.pt > .hd > .lk')].map(e=>e.closest('.pt').dataset.k).join()+'|'+document.querySelectorAll('[data-k=\"L-01\"] td.lc > .chip + .lk').length+'|'+document.querySelectorAll('[data-k=\"L-01\"] th .lk').length") as? String == "L-01,L-02,L-03,P-01|3|0")
+        let g0 = await js(geo) as? String
+        await press("[data-k=\"L-03\"] > .hd > .lk"); var s = await js(lk) as? String
+        check("点「查过」记一次", s == "查过 1|true|1", s)
+        check("提示里有撤销", (await js("return document.querySelector('#toast [data-lk]')?.innerText||''") as? String ?? "").contains("记下了：L-03 查过一次"))
+        _ = await js("document.querySelector('[data-k=\"L-01\"] table').scrollIntoView({block:'center'})"); await nap(150)
+        await press("[data-k=\"L-01\"] tbody tr:nth-child(2) .lc .lk")
+        check("表格里的一行单独记", await js("const d=__mdnote.S.doc.looks.find(l=>l.row);return document.querySelector('[data-k=\"L-01\"] tbody tr:nth-child(2) .lk').textContent+'|'+(d&&d.unit+d.row+d.n)") as? String == "查过 1|L-01否定 ∃1")
+        let g1 = await js(geo) as? String
+        check("数字出来以后，标题那一行和表格的行都没有变高，字没有挪动", g0 != nil && g0 == g1, [g0, g1])
+        await press("#toast [data-lk] button", "撤销"); await nap(200)
+        check("撤销：表格那一行的不算了，条目的还在", await js("return document.querySelector('[data-k=\"L-01\"] tbody tr:nth-child(2) .lk').textContent+'|'+document.querySelector('[data-k=\"L-03\"] > .hd > .lk').textContent+'|'+__mdnote.S.doc.looks.length") as? String == "查过|查过 1|1")
+        let fit = await js("return JSON.stringify([...document.querySelectorAll('.lk')].map(e=>{const c=e.cloneNode();c.textContent='查过 999';c.classList.add('has');e.before(c);const w=[c.getBoundingClientRect().width,e.getBoundingClientRect().width];c.remove();return w}).filter(w=>Math.abs(w[0]-w[1])>.01))") as? String
+        check("留的位置放得下「查过 999」：数字到了三位也不会把它撑宽", fit == "[]", fit)
+        // ⌘Z 撤的是最近做的那一件事：前面改过标签（有得撤销），刚点的「查过」的提示还在，⌘Z 去掉的是这一次「查过」，不去动标签。按键是页面里合成的，不经过系统
+        _ = await js("document.querySelector('[data-k=\"L-02\"] > .hd').scrollIntoView({block:'center'})"); await nap(150)
+        await press("[data-k=\"L-02\"] > .hd > .lk")
+        let z = await js("const u=__mdnote.S.doc.undo_id,lab=document.querySelector('[data-k=\"L-03\"] .chip').textContent,was=document.querySelector('[data-k=\"L-02\"] > .hd > .lk').textContent;document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'z',code:'KeyZ',metaKey:true,bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,600));return (u?'有得撤销':'没有')+'|'+was+'|'+document.querySelector('[data-k=\"L-02\"] > .hd > .lk').textContent+'|'+(document.querySelector('[data-k=\"L-03\"] .chip').textContent===lab)+'|'+(__mdnote.S.doc.undo_id===u)") as? String
+        check("⌘Z 去掉刚点的那一次「查过」，更早改的标签不动", z == "有得撤销|查过 1|查过|true|true", z)
+        _ = await js("document.querySelector('[data-k=\"L-03\"] > .hd').scrollIntoView({block:'center'})"); await nap(150)
+        await press("[data-k=\"L-03\"] > .hd .tools button", "批注"); await press(".card.new .tg", "缺一步")
+        check("新批注里的快捷标签点得上，光标回到打字框", await js("return [...document.querySelectorAll('.card.new .tg')].map(e=>e.textContent+e.getAttribute('aria-pressed')).join()+'|'+document.activeElement.tagName") as? String == "找不到false,看不懂false,缺一步true|TEXTAREA")
+        await press(".card.new button", "保存"); await nap(250)
+        await press(".card.com.on .tg", "看不懂"); await nap(250)
+        let tags = await js("const c=(await (await fetch('/api/doc?f='+__mdnote.S.id)).json()).doc.comments.at(-1);return c.unit+'|'+c.text+'|'+c.tags.join()+'|'+[...document.querySelectorAll('.card.com.on .tg[aria-pressed=true]')].map(e=>e.textContent).join()") as? String
+        check("只点标签也存成一条批注，卡片上还能再添", tags == "L-03||看不懂,缺一步|看不懂,缺一步", tags)
         // 导出：小表单点得动，导出以后页面说一声；「在访达里显示」在演练模式下只应一声（tests/webkit.sh 设了 MDNOTE_OPEN_DRYRUN）
         await press("#bar button", "更多"); await press(".menu button", "导出…")
         check("导出的小表单出来了", await js("const m=document.querySelector('.menu.form');return !!m&&m.querySelectorAll('.seg').length===3&&m.querySelectorAll('input[type=checkbox]').length===3&&m.textContent.includes('批注不在里面')&&[...m.querySelectorAll('.seg')][2].textContent==='一栏两栏三栏四栏'") as? Bool == true)
@@ -102,7 +131,23 @@ final class T: NSObject, WKNavigationDelegate {
     }
     func webView(_ v: WKWebView, didFinish n: WKNavigation!) { Task { @MainActor in await run() } }
 }
-let a = Still.shared as! Still; a.setActivationPolicy(.accessory)
+// 「不许到最前面」这一档（.prohibited）：最前面的程序退出、隐藏或者关掉最后一个窗口时，系统会挑下一个有窗口的程序顶上去。
+// 以前这里用的是「不上 Dock」那一档（.accessory），那一档系统照样会挑中：2026-12-26 有一次就这样到了最前面四秒，键盘跟着过来了。
+let a = Still.shared as! Still; a.setActivationPolicy(.prohibited)
+/// 万一还是被推到了最前面：把位置交给本来该轮到的程序（屏幕上最靠前的那个别人的普通窗口的主人；一个都没有就交给访达），并算不对。
+func passOn() {
+    let me = ProcessInfo.processInfo.processIdentifier
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    var next: NSRunningApplication? = nil
+    for x in list {
+        guard (x[kCGWindowLayer as String] as? Int) == 0, let pid = x[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+              (x[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+              let r = NSRunningApplication(processIdentifier: pid), r.activationPolicy == .regular, !r.isHidden else { continue }
+        next = r; break
+    }
+    guard let to = next ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else { a.deactivate(); return }
+    a.yieldActivation(to: to); to.activate(from: .current, options: [])
+}
 // 拖选一长段字时，系统会在旁边摆出「写作工具」的小图标：一个不透明、点得到的小窗口，在这个进程名下。
 // 网页视图的「不要写作工具」设置拦不住它（试过），所以让系统「过一会儿摆出图标」那一步什么都不做。
 // 用的是系统没有公开的类；哪天它改了名字，这里就不起作用，最后「没有打扰人」那一项会如实报出来。
@@ -111,7 +156,7 @@ if let c: AnyClass = NSClassFromString("WTWritingTools"), let m = class_getInsta
     let nothing: @convention(block) (AnyObject, NSRect, AnyObject?, AnyObject?) -> Void = { _, _, _, _ in }
     method_setImplementation(m, imp_implementationWithBlock(nothing))
 }
-NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in a.came += 1; a.deactivate() }      // 万一到了最前面：马上让开，并算不对
+NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in a.came += 1; passOn() }      // 万一到了最前面：马上让给本来该轮到的程序，并算不对
 NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: nil) { n in      // 万一冒出别的窗口：马上弄成透明的，并算不对
     guard let x = n.object as? NSWindow, !(x is Pane), x.isVisible, x.alphaValue > 0.011 else { return }
     a.stray.append("\(type(of: x))"); x.alphaValue = 0; x.ignoresMouseEvents = true
