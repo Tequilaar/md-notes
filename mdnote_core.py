@@ -20,12 +20,13 @@ import threading
 import unicodedata
 from pathlib import Path
 
-VERSION = "1.2"
+VERSION = "1.3"          # 唯一的版本号：mdnote --version、/api/ping、页面「更多」、CHANGELOG 最上面一条都跟它走
 DEFAULT_PORT = 8802
 SF_DATALESS = 0x40000000
 LABELS = ("必抄", "待定", "可删")
 AGENTS = ("claude", "codex", "gemini")
 LOG_SUFFIX = ".批注.jsonl"
+MIRROR = "comments.mirror.jsonl"          # 批注的第二份，在本机的数据文件夹里
 MAX_MD = 20 * 1024 * 1024
 CTX = 32
 WLOCK = threading.RLock()          # 同一个服务里，所有「读 → 改 → 写」都在这把锁里
@@ -107,7 +108,7 @@ def file_state(path: Path | str) -> str:
 
 
 STATE_MSG = {
-    "missing": "找不到这个文件，可能被移动或改名了",
+    "missing": "找不到这个文件，可能被移动或改名了。请打开新位置的那个文件；以前的记录用 mdnote moved 旧路径 新路径 接过去",
     "denied": "没有权限读这个文件。请在「系统设置 › 隐私与安全性 › 文件与文件夹」里允许「MD 批注」读桌面",
     "cloud": "这个文件还没从 iCloud 下载到本机",
     "notfile": "这不是一个文件",
@@ -530,7 +531,7 @@ class Doc:
     # -- 第二份批注（不在 iCloud 里）
     def mirror(self, events: list[dict]) -> int:
         """把新记录抄到本机的第二份；返回主文件比第二份少了几条。"""
-        p = self.home / "comments.mirror.jsonl"
+        p = self.home / MIRROR
         have = {}
         if p.exists():
             for line in p.read_bytes().split(b"\n"):

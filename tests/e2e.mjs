@@ -1,9 +1,9 @@
-/* node tests/e2e.mjs 组(1-11，不写就全跑) [截图文件夹] —— 真浏览器走一遍所有动作。十一组互不依赖，tests/run.sh 同时跑 */
-import { boot, sleep } from './browser.mjs'; import fs from 'node:fs'; import { execFileSync } from 'node:child_process';
+/* node tests/e2e.mjs 组(1-12，不写就全跑) [截图文件夹] —— 真浏览器走一遍所有动作。十二组互不依赖，tests/run.sh 同时跑 */
+import { boot, sleep, ROOT } from './browser.mjs'; import fs from 'node:fs'; import { execFileSync, spawn } from 'node:child_process';
 const only = process.argv[2] || '', b = await boot({ shots: process.argv[3] }), { ev, click, select, type, key, shot } = b;
 let ok = 0, bad = 0;
 const check = (n, c, x = '') => { c ? ok++ : bad++; if (!c || process.env.V) console.log((c ? 'ok   ' : 'FAIL ') + n + (x !== '' ? '  → ' + (typeof x === 'string' ? x : JSON.stringify(x)) : '')); };
-const GROUP = { render: 1, formula: 1, card: 1, hover: 1, folds: 1, suggest: 2, labels: 2, edit: 2, image: 3, search: 3, lost: 3, ime: 3, add: 4, off: 4, look: 4, review: 5, tabs: 5, crowd: 6, wide: 6, outline: 7, plain: 7, marks: 8, notes: 8, modes: 8, again: 9, orphan: 9, reading: 9, small: 9, back: 10, keep: 10, cards2: 10, plain2: 10, restore: 11, stay: 11 };
+const GROUP = { render: 1, formula: 1, card: 1, hover: 1, folds: 1, suggest: 2, labels: 2, edit: 2, image: 3, search: 3, lost: 3, ime: 3, add: 4, off: 4, look: 4, review: 5, tabs: 5, crowd: 6, wide: 6, outline: 7, plain: 7, marks: 8, notes: 8, modes: 8, again: 9, orphan: 9, reading: 9, small: 9, back: 10, keep: 10, cards2: 10, plain2: 10, restore: 11, stay: 11, moved: 12, kept: 12, unsure: 12, update: 12 };
 const step = async (n, f) => { if (only && String(GROUP[n]) !== only) return; try { await f(); } catch (e) { bad++; console.log('CRASH ' + n + '  ' + (e.message || e)); await shot('crash-' + n); } };
 const editing = async on => { if (await ev(`document.body.classList.contains('editing')`) !== on) await click('.edb'); await sleep(150); };
 const CMD = 4, cards = () => ev(`[...document.querySelectorAll('.card')].filter(e=>getComputedStyle(e).visibility!=='hidden'&&e.offsetHeight).length`);
@@ -290,5 +290,57 @@ await step('stay', async () => {
   await b.api('/api/comment', { f: fid(), unit: 'F13-01', text: '很下面的' }); cli(['suggest', '--by', 'codex', b.file, 'F13-01', '--why', 'x'], '<<<<<<< 原文\n##### F13-01 条目 13\n=======\n##### F13-01 条目十三\n>>>>>>> 改成\n'); await b.go(b.url); await sleep(300); await ev('scrollTo(0,0)'); await b.move(30, 500); await sleep(4200); cli(['add', '--by', 'claude', b.file, 'A1', '--to', '知识点', '--title', 'AI 加的'], '内容'); await press('#live button', '待我看'); await sleep(4500); const t = await ev(`(c=>c?Math.round(c.getBoundingClientRect().top):null)(document.querySelector('.card.sug.on'))`); check('正跳过去的时候 AI 加了东西：照样跳到', t > 40 && t < 860, t);
   await b.size(800, 700); await sleep(200); await ev(`__mdnote.S.held=true;__mdnote.S.doc.undo='接受建议';__mdnote.draw()`); await sleep(200); const w = await ev(`[document.documentElement.scrollWidth,innerWidth]`); check('窄一点的窗口，顶栏不超出去', w[0] <= w[1], w); await b.size(1240);
   const e = b.errs.filter(x => !/400|409|422|ERR_|404/.test(x)); check('控制台没有报错', e.length === 0, e.slice(0, 4));
+});
+await step('moved', async () => {                           /* 文件搬了家：先问，不悄悄从头开始；版本号看得到 */
+  await load5('moved'); await b.api('/api/comment', { f: fid(), unit: 'D5-02', text: '搬家以前写的' }); await b.api('/api/label', { f: fid(), unit: 'D5-02', value: '必抄' }); await sleep(200);
+  const old = b.file, oid = fid(), docs = b.tmp + '/data/docs/', acc = fs.readFileSync(docs + oid + '/accepted.md', 'utf8'), nf = b.tmp + '/下学期/改了名.md'; fs.mkdirSync(b.tmp + '/下学期');
+  fs.renameSync(old, nf); fs.renameSync(old.replace(/\.md$/, '.批注.jsonl'), nf.replace(/\.md$/, '.批注.jsonl')); fs.writeFileSync(nf, fs.readFileSync(nf, 'utf8').replace('先定外层', '先定最外层'));
+  const id = (await b.api('/api/open', { path: nf })).id; b.file = nf; b.url = b.url.replace(/f=[0-9a-f]+/, 'f=' + id); await b.go(b.url); await sleep(400);
+  const n = await text('#notice'); check('最上面说了本机没有以前的记录，也说了像是从哪里搬来的', n.includes('本机没有这份文件以前的记录') && n.includes('五级 moved.md'), n); check('批注照样显示', (await text('#side')).includes('搬家以前写的'));
+  check('还没决定：本机什么都没记', !fs.existsSync(docs + id + '/accepted.md') && fs.existsSync(docs + oid + '/accepted.md')); const r = await b.api('/api/label', { f: id, unit: 'D5-02', value: '可删' }); check('还没决定：改不了正文', r.ok === false && r.code === 'loose' && b.read().includes('D5-02 写成 FOL\n标签：必抄'), r); await shot('m1-moved');
+  await click('#notice button', '接上原来的记录'); await sleep(700); const d = await b.doc();
+  check('接上以后提示没了', !(await text('#notice')).includes('本机没有这份文件以前的记录') && !d.notes.length, await text('#notice')); check('以前认可的版本接过来了，旧的文件夹换了名字，没有删东西', fs.readFileSync(docs + id + '/accepted.md', 'utf8') === acc && !fs.existsSync(docs + oid));
+  check('搬家以后在别处改的那一句，照样要问', d.pending.length === 1 && (await text('#notice')).includes('在工具外被直接改过'), d.pending); check('批注还在原处', d.comments.some(c => c.text === '搬家以前写的'));
+  await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent==='更多').click()`); await sleep(150); const v = (await b.api('/api/ping')).version; check('「更多」里看得到版本号', (await text('.menu .ver')) === 'MD 批注 ' + v && /^\d+\.\d+/.test(v), await text('.menu .ver')); await shot('m2-version'); await key('Escape');
+  const e = b.errs.filter(x => !/400|409|422|ERR_|404/.test(x)); check('控制台没有报错', e.length === 0, e.slice(0, 4));
+});
+await step('kept', async () => {                            /* 搬家以前有没保存的字；接上记录以前，在新位置的同一个地方又写了别的：两份都留着，看得见 */
+  await load5('kept'); const old = b.file, oid = fid(), nf = b.tmp + '/搬走/五级 kept 2.md', ed = '[data-k="D5-02"] .ed textarea', head = '##### D5-02 写成 FOL\n标签：待定\n\n'; fs.mkdirSync(b.tmp + '/搬走');
+  await editing(true); await b.move(400, 300); await click('[data-k="D5-02"] > .hd .tools button', '编辑'); await input(ed, head + '搬家以前没写完的字'); await sleep(1400);
+  fs.renameSync(old, nf); const id = (await b.api('/api/open', { path: nf })).id; b.file = nf; b.url = b.url.replace(/f=[0-9a-f]+/, 'f=' + id); await b.go(b.url); await sleep(400);
+  check('还没接上：旧记录里没保存的字，这一页看不到', (await text('#notice')).includes('本机没有这份文件以前的记录') && !await ev(`!!document.querySelector('.ed')`), await text('#notice'));
+  await editing(true); await b.move(400, 300); await click('[data-k="D5-02"] > .hd .tools button', '编辑'); await input(ed, head + '新位置上写的字');      /* 不等它自己存：点「接上」之前页面要先把它送到服务器 */
+  await click('#notice button', '接上原来的记录'); await sleep(900); let n = await text('#notice');
+  check('接上以后：后写的还在原处', (await ev(`document.querySelector(${JSON.stringify(ed)})?.value`) || '').includes('新位置上写的字')); check('先写的列在最上面，没有丢', n.includes('搬家以前没写完的字') && n.includes('后写的还在原处') && !n.includes('本机没有这份文件以前的记录'), n); await shot('m4-kept');
+  let dr = (await b.doc()).drafts, ks = Object.keys(dr).filter(k => k.startsWith('old:')); check('服务器上两份都在', dr['p:D5-02'].v.text.includes('新位置上写的字') && ks.length === 1 && dr[ks[0]].v.text.includes('搬家以前没写完的字'), Object.keys(dr));
+  await b.go(b.url); await sleep(600); n = await text('#notice'); check('刷新以后两份都还在', n.includes('搬家以前没写完的字') && (await ev(`document.querySelector(${JSON.stringify(ed)})?.value`) || '').includes('新位置上写的字'), n);
+  await click('#notice button', '丢掉'); await sleep(1400); check('点了丢掉才丢掉', !(await text('#notice')).includes('搬家以前没写完的字') && !Object.entries((await b.doc()).drafts).some(([k, x]) => k.startsWith('old:') && x.v));
+  /* 旧记录里有、这一页没有的：接上以后直接拿过来（另一份文件，用命令行接，页面开着） */
+  await load5('kept3'); const o3 = b.file, n3 = b.tmp + '/搬走/五级 kept 4.md'; await editing(true); await b.move(400, 300); await click('[data-k="D5-02"] > .hd .tools button', '编辑'); await input(ed, head + '只有旧记录里有的字'); await sleep(1400);
+  fs.renameSync(o3, n3); const i3 = (await b.api('/api/open', { path: n3 })).id; b.file = n3; b.url = b.url.replace(/f=[0-9a-f]+/, 'f=' + i3); await b.go(b.url); await sleep(400); check('还没接上：编辑关着，没有那些字', !await ev(`document.body.classList.contains('editing')`) && !await ev(`!!document.querySelector('.ed')`));
+  const out = cli(['moved', o3, n3]); let v = ''; for (let i = 0; i < 30 && !v.includes('只有旧记录里有的字'); i++) { await sleep(300); v = await ev(`document.querySelector(${JSON.stringify(ed)})?.value||''`); }
+  check('命令行接上以后，开着的页面自己把以前没保存的字拿回来', out.includes('接上了') && v.includes('只有旧记录里有的字') && !(await text('#notice')).includes('本机没有这份文件以前的记录'), [out, v, await text('#notice')]);
+  await ev(`document.querySelector(${JSON.stringify(ed)}).focus()`); await key('Enter', CMD); await sleep(400); check('拿回来的字照常能保存', b.read().includes('只有旧记录里有的字'));
+  const e = b.errs.filter(x => !/400|409|422|ERR_|404/.test(x)); check('控制台没有报错', e.length === 0, e.slice(0, 4));
+});
+await step('unsure', async () => {                          /* 搬到别的文件夹、名字没变，可是内容改得差不多全换了：拿不准，只提醒，不给「接上」的按钮，也不悄悄当成新文件 */
+  await load5('unsure'); const old = b.file, oid = fid(), docs = b.tmp + '/data/docs/', nf = b.tmp + '/另一处/' + old.split('/').at(-1); fs.mkdirSync(b.tmp + '/另一处');
+  await b.api('/api/label', { f: oid, unit: 'D5-02', value: '必抄' }); fs.renameSync(old, nf); fs.writeFileSync(nf, '---\nformat: cheatsheet-v1\n---\n\n# 改得面目全非\n\n## M · 别的\n\n### M-01 条目\n标签：待定\n\n内容全换了。\n');
+  const id = (await b.api('/api/open', { path: nf })).id; b.file = nf; b.url = b.url.replace(/f=[0-9a-f]+/, 'f=' + id); await b.go(b.url); await sleep(400); const n = await text('#notice');
+  check('说了有个同名的文件找不到了、拿不准，也说了用哪条命令', n.includes('本机没有这份文件以前的记录') && n.includes('拿不准') && n.includes('mdnote moved --changed') && n.includes('五级 unsure.md'), n);
+  check('拿不准的不给「接上」的按钮', !await ev(`[...document.querySelectorAll('#notice button')].some(b=>b.textContent.includes('接上'))`) && await ev(`[...document.querySelectorAll('#notice button')].some(b=>b.textContent.includes('就从现在这一版开始'))`)); await shot('m5-unsure');
+  check('没决定：改过的内容没有悄悄算成认可的版本', !fs.existsSync(docs + id + '/accepted.md') && fs.existsSync(docs + oid + '/accepted.md'));
+  const out = cli(['moved', old, nf]); check('不加 --changed 命令也拒绝，并说出两边的标题', out.startsWith('ERR') && out.includes('对不上') && out.includes('改得面目全非') && out.includes('--changed'), out);
+  await click('#notice button', '就从现在这一版开始'); await sleep(500); check('点了从现在开始：提示没了，旧记录还留着', !(await text('#notice')).includes('本机没有这份文件以前的记录') && fs.existsSync(docs + id + '/accepted.md') && fs.existsSync(docs + oid + '/accepted.md'));
+  const e = b.errs.filter(x => !/400|409|422|ERR_|404/.test(x)); check('控制台没有报错', e.length === 0, e.slice(0, 4));
+});
+await step('update', async () => {                          /* 工具换了一份（install.sh 做的事）：还开着的旧页面先说服务停了，新的起来以后提醒刷新。版本号没变、只是重装了一次也要提醒 */
+  await load5('update'); const v = (await b.api('/api/ping')).version, rel = v + '+e2e.1', copy = b.tmp + '/lib/releases/' + rel; check('从源码文件夹运行时没有安装编号', (await b.api('/api/ping')).release === '' && await ev(`document.querySelector('meta[name=mdnote-release]').content`) === '');
+  fs.cpSync(ROOT, copy, { recursive: true, filter: s => !/\/(\.git|build\.noindex|__pycache__|node_modules)(\/|$)/.test(s) });      /* 和 install.sh 装出来的一样：放在 releases/<版本>+<记号>/ 里，内容一个字没改 */
+  cli(['stop']); let n = ''; for (let i = 0; i < 30 && !n.includes('本机的服务停了'); i++) { await sleep(300); n = await text('#notice'); } check('服务停了，页面说了，没有白屏', n.includes('本机的服务停了') && await ev(`document.querySelectorAll('#doc .pt').length`) > 5, n);
+  spawn('python3', [copy + '/mdnote.py', 'serve', '--port', String(b.port)], { env: b.env, stdio: 'ignore' });      /* 结束时 b.end 里的 mdnote stop 会停掉它 */
+  let up = {}; for (let i = 0; i < 60 && up.release !== rel; i++) { await sleep(200); try { up = await b.api('/api/ping'); } catch { /* 还没起来 */ } } check('另一份的服务起来了，版本号一样，安装编号不一样', up.release === rel && up.version === v, up);
+  n = ''; for (let i = 0; i < 40 && !n.includes('工具换过版本了'); i++) { await sleep(300); n = await text('#notice'); } check('旧页面提醒刷新，不再说服务停了', n.includes('工具换过版本了') && !n.includes('本机的服务停了'), n); await shot('m3-stale');
+  await click('#notice button', '刷新'); await sleep(1500); check('刷新以后是新那一份的页面，提醒没了', await ev(`document.querySelector('meta[name=mdnote-release]').content`) === rel && !(await text('#notice')).includes('工具换过版本了') && await ev(`document.querySelectorAll('#doc .pt').length`) > 5, await text('#notice'));
 });
 console.log(`${only ? '第 ' + only + ' 组：' : ''}${ok} 项通过，${bad} 项不对`); await b.end(); process.exit(bad ? 1 : 0);

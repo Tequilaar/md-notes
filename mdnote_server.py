@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import hmac
+import html
 import http.server
 import json
 import os
@@ -26,8 +27,10 @@ import mdnote_ops as ops
 import mdnote_tikz as tikz
 from mdnote_core import Doc, NoteError
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent                        # 真实路径：服务一直用它启动时的那一份，之后换了版本也不受影响
 STATIC = HERE / "static"
+RELEASE = HERE.name if HERE.parent.name == "releases" else ""  # 用 install.sh 装的：是哪一份（例如 1.3+abc1234）
+GUIDE = "给AI的说明_MD批注.md"
 PORT = core.DEFAULT_PORT
 TOKEN = ""
 STARTED = core.now()
@@ -54,6 +57,14 @@ def token() -> str:
     with os.fdopen(fd, "w") as f:
         f.write(t)
     return t
+
+
+def guide() -> str:
+    """给 AI 的说明在哪里，页面「复制给 AI」时写进去。装好的用 current 那个不随版本变的路径；家目录写成 ~。"""
+    cur = HERE.parent.parent / "current"
+    at = cur if RELEASE and cur.resolve() == HERE else HERE
+    p, home = str(at / GUIDE), str(Path.home())
+    return "~" + p[len(home):] if p.startswith(home + "/") else p
 
 
 def log(msg: str) -> None:
@@ -157,8 +168,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def get(self, path: str, q: dict) -> None:
         if path in ("/", "/index.html"):
-            html = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{TOKEN}}", TOKEN)
-            return self.send(200, html.encode(), CTYPES[".html"])
+            page = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{TOKEN}}", TOKEN)
+            page = page.replace("{{VERSION}}", html.escape(core.VERSION, True)).replace("{{RELEASE}}", html.escape(RELEASE, True)).replace("{{GUIDE}}", html.escape(guide(), True))
+            return self.send(200, page.encode(), CTYPES[".html"])
         if path.startswith("/static/"):
             t = (STATIC / path[8:]).resolve()
             if STATIC.resolve() not in t.parents or not t.is_file() or t.suffix not in CTYPES:
@@ -167,7 +179,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             return self.send(204, b"", "image/x-icon")
         if path == "/api/ping":
-            return self.send_json(200, {"app": "mdnote", "version": core.VERSION, "started_at": STARTED, "data": core.sha(str(core.data_dir()))})
+            return self.send_json(200, {"app": "mdnote", "version": core.VERSION, "release": RELEASE, "started_at": STARTED, "data": core.sha(str(core.data_dir()))})
         if path == "/api/files":
             return self.send_json(200, {"ok": True, "files": recent()})
         if path == "/api/doc":
@@ -179,7 +191,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise NoteError("还没取下来，请检查网络后再试", 408, state="cloud")
             return self.send_json(200, {"ok": True, "doc": ops.view(d)})
         if path == "/api/rev":
-            return self.send_json(200, {"ok": True, "rev": ops.rev(doc(q.get("f")))})
+            # version、release：页面拿来和自己那一版比，不一样就提醒刷新。同一个版本号重装过一次，release 也会变
+            return self.send_json(200, {"ok": True, "rev": ops.rev(doc(q.get("f"))), "version": core.VERSION, "release": RELEASE})
         if path == "/img":
             return self.image(doc(q.get("f")), q.get("p", ""))
         m = re.fullmatch(r"/tikz/([0-9a-f]{16}\.svg)", path)
@@ -228,10 +241,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             core.remember(d)
             return self.send_json(200, {"ok": True, "id": d.id})
         if path == "/api/forget":
-            with core.WLOCK:
-                files = core.known()
-                files.pop(b.get("f"), None)
-                core.write_json(core.data_dir() / "files.json", files)
+            ops.forget(b.get("f"))
             return self.send_json(200, {"ok": True})
         if path == "/api/tikz":
             return self.send_json(200, {"ok": True, "src": "/tikz/" + tikz.svg(b.get("code", ""), b.get("pre", ""))})
@@ -280,6 +290,8 @@ ACTIONS = {
     "/api/restore": lambda d, b: ops.restore_all(d),
     "/api/restore-log": lambda d, b: d.restore_log() and None,
     "/api/mode": lambda d, b: ops.set_mode(d, bool(b["strict"]), b.get("rev")),
+    "/api/moved": lambda d, b: ops.relink(d, b["from"]),
+    "/api/fresh": lambda d, b: ops.start_here(d),
 }
 
 
