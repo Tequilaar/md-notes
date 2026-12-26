@@ -277,10 +277,11 @@ start_again() {
     local i name
     [ $WAS_APP = 1 ] && [ -d "$APP" ] || return 0
     if [ -n "${MDNOTE_OPEN_DRYRUN:-}" ]; then say "（演练：没有真的重新打开应用）"; return 0; fi
-    /usr/bin/open -g -a "$APP" --args --quiet || { warn "注意：没能重新打开「$APP_NAME」，请从 Dock 或应用程序里手动打开"; return 0; }
+    # 带上 /api/ping 这个地址：旧应用万一还没退，系统不会把 --quiet 再传进去，只会当成又点了一次图标、把窗口摆出来；交一个地址过去就不会
+    /usr/bin/open -g -a "$APP" "http://127.0.0.1:$PORT/api/ping" --args --quiet || { warn "注意：没能重新打开「$APP_NAME」，请从 Dock 或应用程序里手动打开"; return 0; }
     name=$(basename "$(target "$CUR")")
     for i in $(seq 1 40); do
-        if [ "$(ping_ | field release)" = "$name" ]; then say "「$APP_NAME」已经重新打开，服务用的是新的这一份"; return 0; fi
+        if [ "$(ping_ | field release)" = "$name" ]; then say "「$APP_NAME」已经在后台重新打开，服务用的是新的这一份。点一下 Dock 里的图标，窗口就回来"; return 0; fi
         sleep 0.25
     done
     warn "注意：「$APP_NAME」重新打开了，但十秒内没有看到新版本的服务。从 Dock 点一下它；还不行就看 ~/.local/share/md-notes/server.log"

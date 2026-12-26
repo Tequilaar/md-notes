@@ -7,7 +7,7 @@
 #   Google Chrome 装在「应用程序」里，测试时不出窗口。没有它：NO_BROWSER=1 tests/run.sh 只跑其余的
 #   git          有就多测几项（旧版本还读不读得了、放在别人仓库里的拷贝），没有就跳过
 #   cc 和 swiftc 两个都有，才测安装演练里应用那一步（用的是假的应用，不出窗口）；缺一个就跳过
-# 另外单独运行：tests/webkit.sh（Safari 的引擎，要 swiftc）。
+# 另外单独运行：tests/webkit.sh（Safari 的引擎）和 tests/app.sh（应用窗口），都要 swiftc，都不出看得见的窗口。
 # 只用临时文件夹和临时端口：不碰装好的那一份，不碰 8802 端口，不碰你的笔记。在哪个文件夹里运行都行。
 cd "$(dirname "$0")/.." || exit 1
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null || { echo "要 Python 3.9 或更新的版本。现在 PATH 里的 python3 是：$(python3 --version 2>&1)"; exit 2; }

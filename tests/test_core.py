@@ -272,7 +272,28 @@ def _spam(args):
         d.event("comment", "codex", unit="L-03", anchor=None, text=f"{n}-{i} " + "长" * 3000)
 
 
+def _remember(a):
+    base, data, n = a
+    os.environ["MDNOTE_DATA"] = data
+    for i in range(15):
+        f = Path(base, f"同时-{n}-{i}.md")
+        f.write_text("# 标题\n", encoding="utf-8")
+        core.remember(Doc(f))
+        if i % 5 == 4:                                         # 中间夹着「从列表里移出」，它也整份重写这张表
+            ops.forget(Doc(f).id)
+
+
 class Parallel(Base):
+    def test_known_files_from_many_processes(self):
+        """几个进程同时登记不同的文件（比如同时运行几条 mdnote open）：每一个都要留在 files.json 里，移出去的那几个都不在。"""
+        with multiprocessing.Pool(6) as p:
+            p.map(_remember, [(self.t.name, os.environ["MDNOTE_DATA"], n) for n in range(6)])
+        got = {Path(f["path"]).name for f in core.known().values()}
+        want = {f"同时-{n}-{i}.md" for n in range(6) for i in range(15) if i % 5 != 4}
+        self.assertEqual(want - got, set())
+        self.assertEqual({x for x in got if x.startswith("同时-")} - want, set())
+        self.assertEqual([x for x in os.listdir(os.environ["MDNOTE_DATA"]) if x.endswith(".tmp")], [])
+
     def test_four_writers(self):
         with multiprocessing.Pool(4) as p:
             p.map(_spam, [(str(self.p), os.environ["MDNOTE_DATA"], n) for n in range(4)])

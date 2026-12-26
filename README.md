@@ -1,12 +1,12 @@
 # MD 批注
 
-A local macOS tool for reading, annotating and editing any Markdown file in a browser page.
+A local macOS tool for reading, annotating and editing any Markdown file, in the app's own window or in a browser page.
 AI coding agents (Claude, Codex) read your comments and propose changes through the `mdnote` command; nothing reaches the text until you accept it.
 Runs on your own machine only: Python standard library, no network, no account. The interface and the rest of this page are in Chinese.
 
 ## 是什么
 
-在浏览器里看、改、批注任意一个 Markdown 文件。Claude 和 Codex 通过命令行读批注、回复、提修改建议，你点了同意才写进正文。
+在「MD 批注」应用的窗口里（或者浏览器里）看、改、批注任意一个 Markdown 文件。Claude 和 Codex 通过命令行读批注、回复、提修改建议，你点了同意才写进正文。
 
 - 正文还是原来那个 `.md` 文件，格式不变，别的软件照样能开。
 - 批注、回复和建议写在旁边的一个文件里，只往后加，不改旧的。
@@ -37,9 +37,32 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 
 ## 打开和退出
 
-- **打开**：应用程序里的「MD 批注」（可以留在 Dock）；或者 `mdnote open 文件.md`；或者在访达里右键 › 打开方式 › MD 批注（双击仍然用你原来的软件打开）。
+- **打开**：应用程序里的「MD 批注」（可以留在 Dock）。它有自己的窗口，页面就显示在窗口里，不再每次到浏览器里开一个新标签页。也可以 `mdnote open 文件.md`，或者在访达里右键 › 打开方式 › MD 批注（双击仍然用你原来的软件打开），或者把文件拖到 Dock 的图标上。一次选几个文件也可以，每个文件开一页。
 - **退出**：退出「MD 批注」应用，本机的服务一起停。没装应用时用 `mdnote stop`。
 - **第一次打开桌面或文稿里的文件**，系统会问要不要允许访问那个文件夹，点允许。
+
+## 应用窗口
+
+「MD 批注」应用有自己的窗口。能做的事都在页面里，和在浏览器里打开的是同一个页面，所以窗口和浏览器可以换着用。
+
+- 点 Dock 图标，窗口回到前面。关掉最后一个窗口再点图标，回到刚才读的地方。
+- 一个文件一个标签页（⌘T 新标签页，⌘N 新窗口）。已经开着的文件再打开一次，是切到它那一页。标签页可以拖出去，两个文件并排看。
+- 窗口的大小、位置和缩放（⌘+、⌘-、⌘0）会记住。
+- 「文件」菜单里有「打印…」和「导出 PDF…」，都按纸张分页。
+- 「编辑 › 查找…」（⌘F）打开的是页面自己的「查找或跳转」，和 ⌘K 一样：收起来的题目、解答和批注它也找得到。没有开着文件时这一项是灰的。
+- 正文里指向外面网站的链接在默认浏览器里打开，邮件链接交给邮件程序；窗口里只显示这个工具自己的页面。点批注里的图片，图片开在旁边的新标签页，关掉就回到原来那一页。
+- 想照旧用浏览器：应用菜单里勾上「总是在浏览器里打开」。只想这一次用浏览器：「文件 › 在浏览器里打开」，或者 `mdnote open --browser 文件.md`。
+- 服务还没起来时窗口里显示「正在启动…」；起不来时会写明原因和日志的位置，有「重试」。
+- 退出应用，它启动的服务一起停。关掉窗口不算退出，服务还在。
+- 应用被强行结束时（比如在「活动监视器」里），服务会留在后台。下次打开应用再退出，它会一起停；也可以运行 `mdnote stop`。
+
+```bash
+mdnote open 文件.md                # 装了应用就在应用的窗口里打开，没装就用默认浏览器
+mdnote open --browser 文件.md      # 这一次用默认浏览器
+mdnote open --no-browser 文件.md   # 什么都不打开，只确认服务在跑并打印地址
+```
+
+应用窗口最低要 macOS 14。应用有它自己的版本号（现在是 2.0），和工具的版本号分开算，只有 `app/` 变了才改。
 
 ## 页面怎么用
 
@@ -64,7 +87,7 @@ cheat sheet（开头写了 `format: cheatsheet-v1`）默认打开，别的 MD �
 | 批注、回复、建议 | 旁边的 `X.批注.jsonl`，第一条批注时才生成；只往后加，不改旧行 |
 | 贴的图 | 旁边的 `images/` |
 | 认可的版本、旧版本、草稿、批注第二份、图片第二份 | `~/.local/share/md-notes/docs/<编号>/`（不在 iCloud 里） |
-| 打开过哪些文件 | `~/.local/share/md-notes/files.json`；从列表里移出去的另记在 `forgotten.jsonl` |
+| 打开过哪些文件 | `~/.local/share/md-notes/files.json`；从列表里移出去的另记在 `forgotten.jsonl`。旁边的 `files.lock` 是空的，改这张表时当锁用 |
 | 装好的工具 | `~/.local/lib/md-notes/`、`~/.local/bin/mdnote`、`/Applications/MD 批注.app` |
 
 每次改正文前都会把旧的一版存进 `versions/`（留最近 200 版，另外每天留最后一版）。
@@ -120,7 +143,7 @@ git pull
 
 | 命令 | 做什么 |
 |---|---|
-| `mdnote open [文件.md]` | 打开页面；带上文件就直接打开它 |
+| `mdnote open [文件.md]` | 打开页面；带上文件就直接打开它。装了应用就在应用的窗口里，没装就用默认浏览器。`--browser` 这一次用浏览器，`--no-browser` 只打印地址 |
 | `mdnote stop` | 停掉本机的服务 |
 | `mdnote serve` | 在前台运行服务（调试用） |
 | `mdnote status` | 有几处等你看（只读，不启动服务） |
@@ -146,15 +169,18 @@ git pull
 | `mdnote.py` | 命令行 |
 | `static/render.js` | MD 转成网页，每个字带着它在原文里的位置 |
 | `static/app.js` | 页面 |
-| `app/` | Dock 应用，由 `install.sh` 调用 `app/build.sh` 构建 |
+| `app/` | 「MD 批注」应用：窗口、菜单、跳转规则，启动和停止服务。功能都在页面和服务里，这里没有。`main.swift` 是应用和菜单，`Tab.swift` 是一个标签页，`Server.swift` 管服务，`Policy.swift` 是跳转规则，`Desk.swift` 是往屏幕上摆东西的那几件事。由 `install.sh` 调用 `app/build.sh` 构建 |
 | `install.sh` | 安装、更新、退回、卸载 |
 
 ```bash
 tests/run.sh       # 底层、服务、约定、安装演练、渲染、无头 Chrome（十二组），全部同时跑，约一分钟
-tests/webkit.sh    # Safari 的引擎，真鼠标事件
+tests/webkit.sh    # Safari 的引擎
+tests/app.sh       # 应用窗口：构建测试用的那一份应用来跑，不到一分钟
 ```
 
-测试要有 Python 3.9 或更新、Node.js 22 或更新、Google Chrome；`tests/webkit.sh` 还要 `swiftc`。测试只用临时文件夹里自编的内容和临时端口，不碰装好的那一份，也不碰你的笔记。在源码文件夹里改了代码，要运行 `./install.sh` 才会用上。
+后两个都是安静地跑：不到最前面，窗口看不见也点不到，不碰剪贴板，不打开访达和选文件的面板。电脑有人在用可以跑，屏幕锁着也可以跑。
+
+测试要有 Python 3.9 或更新、Node.js 22 或更新、Google Chrome；`tests/webkit.sh` 和 `tests/app.sh` 还要 `swiftc`。测试只用临时文件夹里自编的内容和临时端口，不碰装好的那一份，也不碰你的笔记。在源码文件夹里改了代码，要运行 `./install.sh` 才会用上。
 
 ## 已知、没有改的
 

@@ -358,7 +358,7 @@ def _places() -> dict:
 
 def forget(i: str) -> None:
     """从「最近打开」里移出。文件和它的记录都不动；路径另记一笔，以后文件搬了家还认得出是哪一份。"""
-    with WLOCK:
+    with WLOCK, core.files_locked():
         files = core.known()
         f = files.pop(i, None) if isinstance(files, dict) and isinstance(i, str) else None
         if f is None:
@@ -529,11 +529,12 @@ def _rekey(oid: str, old_path: str, d: Doc, aside: bool = False, changed: bool =
             out["notes"].append(f"新位置原有的记录留在 {kept}")
 
     def listed():                                              # 「最近打开」里换成新路径
-        files = core.known()
-        files = files if isinstance(files, dict) else {}
-        was = files.pop(oid, None) or {}
-        files[d.id] = {"path": str(d.path), "opened": core.now(), "mode": (files.get(d.id) or {}).get("mode") or was.get("mode")}
-        core.write_json(core.data_dir() / "files.json", files)
+        with core.files_locked():
+            files = core.known()
+            files = files if isinstance(files, dict) else {}
+            was = files.pop(oid, None) or {}
+            files[d.id] = {"path": str(d.path), "opened": core.now(), "mode": (files.get(d.id) or {}).get("mode") or was.get("mode")}
+            core.write_json(core.data_dir() / "files.json", files)
 
     def trail():                                               # 只是留个底：从哪里接过来的
         with open(dst / "moved.jsonl", "ab") as f:

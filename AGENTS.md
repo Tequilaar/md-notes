@@ -48,14 +48,25 @@
 tests/run.sh                 # 全部：底层、服务、约定、安装演练、渲染、无头 Chrome 十二组。同时跑，约一分钟
 NO_BROWSER=1 tests/run.sh    # 没有 Chrome 时：只跑不用浏览器的
 tests/webkit.sh              # Safari 的引擎。动了页面就要跑
+tests/app.sh                 # 应用窗口。动了 app/ 或 mdnote open 就要跑。不到一分钟
 node tests/e2e.mjs 3         # 某一组没过，先单独再跑一次这一组
 ```
 
-要有 Python 3.9 或更新、Node.js 22 或更新、Google Chrome，`tests/webkit.sh` 还要 `swiftc`。在哪个文件夹里运行都行。
+要有 Python 3.9 或更新、Node.js 22 或更新、Google Chrome，`tests/webkit.sh` 和 `tests/app.sh` 还要 `swiftc`。在哪个文件夹里运行都行。
+
+## 测试要安静
+
+用户在用这台电脑的时候，测试也可能在跑。测试、构建和试验都不许：让任何程序到最前面；摆出看得见或点得到的窗口；读写系统的剪贴板（存下来再放回去也不行）；在屏幕上打开浏览器、访达、面板、提示框；通过系统发按键和鼠标；用操作整个屏幕的工具去点页面。
+
+- 应用的新代码要往屏幕上摆东西时，从 `app/Desk.swift` 走，测试才能把它换成只记下来。
+- 动了 `app/`、`tests/app.sh`、`tests/app.swift`、`tests/wk.swift`，用 `tests/quiet.swift` 核对一遍，最后一行是「结果：安静」才算过。
+- 有十三项非要窗口在最前面或用剪贴板才测得了，在 `MDNOTE_TEST_FRONT=1` 后面，平时不跑。AI 不许自己设这个开关；用户同意以后由人跑。
+
+细则、核对的命令和那十三项的由来，见 [tests/QUIET.md](tests/QUIET.md)。
 
 ## 发布清单
 
-1. `tests/run.sh` 和 `tests/webkit.sh` 全过。
+1. `tests/run.sh`、`tests/webkit.sh` 和 `tests/app.sh` 全过。用户同意以后，由人跑一次 `MDNOTE_TEST_FRONT=1 tests/app.sh`（见「测试要安静」）。
 2. 真文件检查，只在**拷贝**上做：把 `files.json` 里登记的每个文档连同批注文件拷到临时文件夹，用临时的 `MDNOTE_DATA`，逐个确认：切开再拼回去和原文一样；页面的数据（`ops.view`）出得来；`mdnote check` 通过；旧版本和新版本对同一份拷贝给出的段和批注位置一样。
 3. `CHANGELOG.md` 写好这一版，含固定的两行（格式和命令变没变、能不能直接退回）；「未发布」清空。
 4. `mdnote_core.VERSION` 和 CHANGELOG 最上面一版一致（有测试）。

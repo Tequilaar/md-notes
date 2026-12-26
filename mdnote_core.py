@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import datetime as dt
 import fcntl
@@ -373,10 +374,25 @@ def known() -> dict:
     return read_json(data_dir() / "files.json", {})
 
 
+@contextlib.contextmanager
+def files_locked():
+    """改 files.json（打开过哪些文件）时拿着这把锁：读出来、改、整份写回要连在一起做。
+    不然两个进程同时 mdnote open，后写的那个会把先写的那一条盖掉。
+    锁加在旁边的 files.lock 上：files.json 每次是整份换掉的，锁在它自己身上会跟着丢。拿着锁的时候不要再拿一次。"""
+    fd = os.open(ensure_dir(data_dir()) / "files.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def remember(d: "Doc") -> None:
-    files = known()
-    files[d.id] = {"path": str(d.path), "opened": now(), "mode": files.get(d.id, {}).get("mode")}
-    write_json(data_dir() / "files.json", files)
+    with files_locked():
+        files = known()
+        files = files if isinstance(files, dict) else {}
+        files[d.id] = {"path": str(d.path), "opened": now(), "mode": (files.get(d.id) or {}).get("mode")}
+        write_json(data_dir() / "files.json", files)
 
 
 def on_disk(p: Path) -> Path:
