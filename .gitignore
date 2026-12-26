@@ -2,3 +2,10 @@ app/build.noindex/
 __pycache__/
 *.pyc
 .DS_Store
+
+# 用户文档的伴随文件和本机预览
+*.批注*.jsonl
+images/
+shots/
+*.mirror.jsonl
+*.local.toml

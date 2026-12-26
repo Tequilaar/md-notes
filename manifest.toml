@@ -2,7 +2,7 @@
 id = "md-notes"
 title = "MD 批注"
 icon = "book"
-description = "打开任意 MD 文件：像 Word 一样选字批注、贴图、改正文；Claude 和 Codex 提的修改先问过你才写进去"
+description = "打开任意 MD 文件：像 Word 一样选字批注、贴图、改正文；修改已有正文先提建议，可直接新增条目和例题"
 status_command = ["mdnote", "status", "--json"]          # 首页卡片：最近的文件、每个有几处等你看
 open_command = ["mdnote", "open"]
 refresh_seconds = 300

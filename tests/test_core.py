@@ -107,6 +107,33 @@ class Split(Base):
         self.assertFalse(self.d.log.exists())
         self.assertEqual(sorted(os.listdir(self.dir)), ["Test_CheatSheet.md"])
 
+    def test_cli_snapshot_does_not_create_accepted_or_mirror(self):
+        from unittest.mock import patch
+        p = self.dir/"new.md"
+        p.write_text(SHEET)
+        d = Doc(p)
+        d.event("mode", "user", strict=True)
+        with patch.object(ops, "KEEP", False):
+            self.assertTrue(ops.load(d)["strict"])
+        self.assertFalse(d.home.exists())
+        ops.load(d)
+        self.assertTrue(d.acc_path.is_file())
+        self.assertTrue((d.home/"comments.mirror.jsonl").is_file())
+
+    def test_course_default_and_explicit_override(self):
+        for folder in ("07_课程笔记", "12 学习笔记", "课程笔记"):
+            p = self.dir/folder/"lecture.md"
+            p.parent.mkdir()
+            p.write_text("## A\noriginal\n")
+            d = Doc(p)
+            self.assertTrue(self.v(d)["strict"])
+            p.write_text("## A\nexternal\n")
+            self.assertTrue(ops.load(d)["pending"])
+            self.assertIn("original", d.accepted())
+            self.assertFalse(d.strict([{"t":"mode","by":"user","strict":False}], p.read_text()))
+        self.assertTrue(self.d.strict([], "---\nformat: course-note-v1\n---\n"))
+        self.assertFalse(Doc(self.dir/"plain.md").strict([], "## 1.1 正文"))
+
     def test_plain_md_without_headings(self):
         p = self.dir / "x.md"
         p.write_text("只有一段\n", encoding="utf-8")

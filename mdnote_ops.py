@@ -43,7 +43,8 @@ def load(d: Doc) -> dict:
         if strict:
             acc = d.accepted()
             if acc is None:
-                _try(d.accept_text, text)
+                if KEEP:
+                    _try(d.accept_text, text)
                 acc = text
             show, pending, fresh = reconcile(acc, text)
             g = glue(show)                                     # 新加的段直接算认可；拼回去名字对不上就不写，免得越存越多
@@ -53,7 +54,7 @@ def load(d: Doc) -> dict:
             danger = bool(missing) and (not text.strip() or len(missing) > max(2, len(show) // 3))
         else:
             show, danger = split(text), False
-        lost = _try(d.mirror, ev)
+        lost = _try(d.mirror, ev) if KEEP else None
         if lost:
             notes.append({"kind": "lost", "n": lost})
         copies = [p.name for p in d.log_files()[1:]]

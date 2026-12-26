@@ -20,7 +20,7 @@ import threading
 import unicodedata
 from pathlib import Path
 
-VERSION = "1.2"
+VERSION = "1.3"
 DEFAULT_PORT = 8802
 SF_DATALESS = 0x40000000
 LABELS = ("必抄", "待定", "可删")
@@ -560,7 +560,14 @@ class Doc:
         for e in reversed(events):
             if e["t"] == "mode" and e.get("by") == "user":
                 return bool(e.get("strict"))
-        return any(is_sheet(t) for t in (text, self.accepted() or ""))   # 开头被删掉或文件被清空，也不会因此放行
+        # Confine the default to explicit note directories or a document declaration.
+        if any(re.fullmatch(r"(?:[0-9]+[_ -])?(?:个人学习笔记|课程笔记|学习笔记)", part)
+               for part in self.path.parent.parts):
+            return True
+        def marked(t):
+            return is_sheet(t) or bool(re.match(
+                r"---[ \t]*\n(?:(?!---).*\n)*?format:[ \t]*course-notes?(?:-v[0-9]+)?[ \t]*\n", t[:2000]))
+        return any(marked(t) for t in (text, self.accepted() or ""))   # 开头被删掉或文件被清空，也不会因此放行
 
     @property
     def acc_path(self) -> Path:
