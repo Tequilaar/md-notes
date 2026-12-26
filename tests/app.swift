@@ -388,7 +388,9 @@ final class TestHook {
         // 按着 ⌘ 时系统本来就不送「松开」这一下，所以只送「按下」
         let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: t.window.windowNumber,
                                  context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: code(ch, usual))!
-        if me.quiet { _ = t.window.performKeyEquivalent(with: e) } else { NSApp.sendEvent(e) }
+        if me.quiet { _ = t.window.performKeyEquivalent(with: e) }
+        else if env["MDNOTE_TEST_KEYS"] == "post" { NSApp.postEvent(e, atStart: false) }      // 排进应用的事件队列，由应用自己取出来再分发：真的按键走的就是这条路
+        else { NSApp.sendEvent(e) }                                   // 直接交给应用，不经过队列
     }
     func button(_ w: NSWindow?, _ title: String) -> NSButton? {
         var all: [NSView] = w?.contentView.map { [$0] } ?? [], i = 0
