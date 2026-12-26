@@ -71,6 +71,11 @@ kbd { font: 12px var(--font); color: var(--text3); }
 .menu hr { border: 0; border-top: .5px solid var(--line); margin: 5px 4px; }
 .menu .none { padding: 8px 10px; color: var(--text2); }
 .menu button.d2 { padding-left: 22px; } .menu button.d3 { padding-left: 38px; }
+/* 「导出…」的小表单 */
+.menu.form { padding: 12px 14px 10px; width: min(360px, 92vw); } .menu.form > b { display: block; margin: 0 0 9px; font-size: 14px; }
+.menu.form .frow { display: flex; align-items: center; gap: 9px; margin: 0 0 8px; } .menu.form .frow > span:first-child { flex: 0 0 32px; color: var(--text2); }
+.menu.form label.frow { cursor: pointer; } .menu.form label.frow > span:last-child { flex: 1; color: var(--text); } .menu.form input[type=checkbox] { margin: 0; width: 15px; height: 15px; accent-color: var(--accent); }
+.menu.form > small { margin: 4px 0 11px; line-height: 1.5; } .menu.form .msg { flex: 1; color: var(--red); font-size: 12.5px; } .menu.form > .frow:last-child { margin: 0; }
 
 /* 顶上的提醒 */
 #notice > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 9px 24px; font-size: 13.5px; line-height: 1.5; background: var(--warn-bg); border-bottom: .5px solid var(--line); }
@@ -193,6 +198,14 @@ body.placing .bd > *:hover, body.placing .hd:hover { outline: 2px solid var(--ac
 }
 @media (max-width: 640px) { #bar { flex-wrap: wrap; } #bar .name { flex-basis: 60%; } #stage { padding: 0 8px; } #stage::before { left: 8px; width: calc(100% - 16px); } }
 @media (prefers-reduced-motion: reduce) { .card { transition: none; } .flash { animation: none; } }
-@media print { #toc, #bar, #notice, #side, #wires, #toast, #tray, .tools, .fold, #bands { display: none !important; } #stage { display: block; margin: 0; } #stage::before { display: none; }
+/* 打印现在看到的这一页（⌘P）：只印正文。按标签看着的时候，印的就是筛出来的那些 */
+@page { margin: 14mm 13mm; }
+@media print { #toc, #bar, #notice, #side, #wires, #toast, #tray, #pop, .menu, .tools, .fold, .cnt, .new, .ed, .front, #bands { display: none !important; } #page, #stage { display: block; width: auto; margin: 0; padding: 0; } #stage::before { display: none; }
+  body { min-height: 0; }                                       /* 屏幕上至少占满一屏；纸上还这样，内容不满一页时会多印一张白纸 */
   :root { --bg: #fff; --group: #fff; --text: #000; --text2: #444; --line: rgba(0,0,0,.22); --hover: #f4f4f4; --track: #f1f1f1; color-scheme: light; } #doc { width: auto; padding: 0; }
-  .bd:empty { display: none; } .hd { break-after: avoid; } tr, figure, .mb { break-inside: avoid; } }
+  .in[hidden], .exb[hidden] { display: block !important; }      /* 收起的在纸上点不开：筛选留下的都展开。筛掉的（.off、只看必抄时的例题）照旧不印 */
+  .pt.stale > .hd, .pt.stale > .in, tr.stale { opacity: 1; } .exh { height: auto; padding: 3px 10px; } .exh::before { display: none; }
+  .tw, .mb, #doc pre { overflow: visible; } #doc pre { white-space: pre-wrap; overflow-wrap: anywhere; } thead { display: table-header-group; }
+  .katex-display > .katex { white-space: normal; } .katex-display > .katex > .katex-html > .katex-base { margin: .15em 0; }      /* 单独成行的公式太长：在等号、加号这些地方折行，不伸到纸外面去（屏幕上是在自己那一格里左右滑） */
+  .chip, #doc th, #doc mark { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .bd:empty { display: none; } .hd, .exh { break-after: avoid; } tr, figure, .mb, #doc img, #doc pre, #doc blockquote { break-inside: avoid; } }

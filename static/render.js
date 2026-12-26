@@ -196,7 +196,7 @@ function make(markdownit, katex) {
   function image(src, alt, env, pos) {
     const p = pos ? ` data-s="${pos[0]}" data-e="${pos[1]}" data-a` : '';
     if (/^data:image\/(?:png|jpeg|gif|webp);/.test(src)) return `<img${p} src="${esc(src)}" alt="${esc(alt)}">`;
-    if (/^[a-z][a-z0-9+.-]+:/i.test(src) && !/^file:/i.test(src)) return `<span class="ext"${p} title="${esc(src)}">网上的图片，没有加载</span>`;
+    if (/^[a-z][a-z0-9+.-]+:/i.test(src) && !/^file:/i.test(src)) return `<span class="ext"${p} title="${esc(src)}" data-alt="${esc(alt)}">网上的图片，没有加载</span>`;      /* data-alt：导出时写清楚是哪一张 */
     let q = src;
     try { q = decodeURIComponent(src); } catch (e) { /* 原样用 */ }
     return `<img${p} loading="lazy" src="/img?f=${env.f || ''}&amp;p=${encodeURIComponent(q)}" alt="${esc(alt)}" data-p="${esc(q)}">`;
@@ -438,9 +438,76 @@ function make(markdownit, katex) {
     return { head: hd ? render(tk.slice(1, 2), env) : '', body: render(tk.slice(hd), env), left: env.ins.length };
   }
   const one = (s, f) => part(String(s), { f }).body;        /* 批注正文 */
+  const line = (s, f) => one(s, f).replace(/^<p[^>]*>|<\/p>\s*$/g, '').replace(/ data-[sel]="\d+(?:,\d+)?"/g, '');      /* 一行字（目录、建议里的一小截）：不带位置 */
   const refs = t => { const env = {}; md.block.parse(t, md, env, []); return env.references || {}; };
+  const refsOf = parts => refs(parts.map(p => /^ {0,3}\[[^\]]+\]:/m.test(p.raw) ? p.raw : '').join('\n'));      /* 全文里的 [名字]: 地址 */
+  const tikzPre = parts => parts.map(p => [...p.raw.matchAll(/^[ \t]*(`{3,}|~{3,})tikz[ \t]+preamble[^\n]*\n([\s\S]*?)\n[ \t]*\1/gmi)].map(m => m[2]).join('\n')).join('\n');      /* 所有「tikz preamble」代码块，画每张图时都带上 */
+  const astral = s => /[\ud800-\udfff]/.test(s);
+  const toCP = (raw, i) => astral(raw) ? [...raw.slice(0, i)].length : i;                /* 服务器按字数，浏览器按 UTF-16 */
+  const fromCP = (raw, i) => astral(raw) ? [...raw].slice(0, i).join('').length : i;
 
-  return { md, part, one, tex, symbols, strip, chip, refs, esc, LABELS };
+  /* ---- 哪一段是什么。页面和导出（static/export.js）都从这里拿，不各写一份 ---- */
+  const isEx = p => /e\d+$/.test(p.id || ''), lone = p => /-e\d+$/.test(p.id || ''), isItem = p => !!p.id && !isEx(p);      /* lone：题型下面「题目」里的一道，各自收起 */
+  const hidesAnswer = p => /^(解答(?!方法)|答案|Lösung|Solution)/i.test(p.title);
+  const own = p => LABELS.includes(p.label) ? p.label : '待定';      /* 条目自己的标签；没写、写错了都算待定 */
+  const KINDS = ['知识点', '解答方法', '题目', '易错'], isKind = p => p.level > 2 && KINDS.includes(p.title);      /* 题型下面的分类 */
+  const CODE = /^([A-Z]{1,3}\d{0,2})\s*[·:：]\s*(.+)$/;                                                       /* 「D5 · 写成 FOL」 */
+  const deep = (parts, sheet) => !!sheet && parts.some(isKind);      /* 模块 → 题型 → 知识点 / 题目 → 条目 */
+
+  /* 每一段放在谁下面。up：上一级是第几段（没有就是 -1）；ex：放进上一级那个「例题 N 道」的板块里 */
+  function nest(parts, sheet) {
+    const stack = [{ lv: 0, i: -1 }];
+    return parts.map((p, i) => {
+      if (p.level) while (stack.at(-1).lv >= p.level) stack.pop();
+      const up = stack.at(-1).i;
+      if (p.level) stack.push({ lv: p.level, i });
+      return { up, ex: !!sheet && isEx(p) && !lone(p) && up >= 0 };
+    });
+  }
+  /* 目录里列哪些标题。d：第几层（0 起）；name：全文的名字。页面上第三层只列现在这一节的，导出只列前两层 */
+  function toc(parts, sheet) {
+    const dp = deep(parts, sheet);
+    const ps = parts.filter(p => p.level && !(sheet && (dp ? p.level > 5 : isEx(p) || p.level > 3)));
+    const one = ps.length > 1 && ps[0].level === Math.min(...ps.map(p => p.level)) && ps.filter(p => p.level === ps[0].level).length === 1;      /* 只有一个最大的标题，就是全文的名字 */
+    const base = ps.length ? Math.min(...ps.slice(one ? 1 : 0).map(p => p.level)) : 1;
+    return ps.map((p, i) => ({ p, d: one && !i ? 0 : p.level - base, name: one && !i })).filter(r => r.d < (dp ? 4 : 3));
+  }
+  /* 目录里这一行写什么：{code: 前面的代号（没有就是空）, text: 后面的字} */
+  function tocName(p) {
+    const m = CODE.exec(p.title), id = p.id && p.title.startsWith(p.id) ? p.title.slice(p.id.length).replace(/^[\s·:：]+/, '') : '';
+    return { code: m && !id ? m[1] : '', text: id || (m ? m[2] : p.title) };
+  }
+  /* 文内链接 [字](#名字) 指的是哪一段：编号相同，或者标题相同（不分大小写、空格和连字符），再不然看标题的第一个词。t 是 # 后面那一截，已经解过 % 编码 */
+  function target(parts, t) {
+    const lo = t.toLowerCase(), k = lo.replace(/[\s-]+/g, '');
+    return parts.find(p => (p.id || '').toLowerCase() === lo || p.title.toLowerCase().replace(/[\s-]+/g, '') === k) || parts.find(p => p.title.split(/[\s·:：]/)[0].toLowerCase() === lo) || null;
+  }
+
+  /* ---- 按标签看：留下什么。这条规则只写在这里，页面的筛选和导出（mdnote export --only）共用 ----
+     parts：各段 {key, id, level, title, label}，按文件里的顺序；l：标签。
+     rows(p)：条目 p 里能单独带标签的那些行，各算哪个标签（没写的跟着条目，画出来就是 tr 上的 data-lab）；没有这样的行就是 []。
+     items：已经定下来要显示的条目。页面在点筛选的那一刻定一次，之后改了标签的先变灰、不马上消失；不给就按现在的标签算。
+     返回 {items: 要显示的条目, off: 不显示的段（它下面的小标题跟着不显示）, row: 这一行留不留} */
+  function keep(parts, l, rows, items) {
+    if (!items) {
+      items = new Set();
+      for (const p of parts) if (isItem(p)) { const rs = rows(p); if (rs.length ? rs.includes(l) : own(p) === l) items.add(p.key); }      /* 有带标签的行：有一行对得上就显示；没有：看条目自己的标签 */
+    }
+    const off = new Set(), inside = p => p.key.split('/').some(k => /^[A-Z]{1,3}\d{0,2}-/.test(k));      /* inside：在某个条目或题目下面 */
+    parts.forEach((p, i) => {
+      let no;
+      if (isItem(p)) no = !items.has(p.key);
+      else if (!p.level) no = true;                          /* 第一个标题前面的话、文件信息 */
+      else if (!isEx(p) && !inside(p)) {                     /* 模块、题型、分类：里面一个要显示的条目都没有，就不显示。最大的标题（全文的名字）一直在 */
+        no = p.level > 1;
+        for (let j = i + 1; no && j < parts.length && parts[j].level > p.level; j++) if (items.has(parts[j].key)) no = false;
+      } else no = isEx(p) && (l === '必抄' || lone(p));     /* 例题：只看必抄时不显示；题型下面单独的题目，按标签看时都不显示 */
+      if (no) off.add(p.key);
+    });
+    return { items, off, row: lab => lab === l };
+  }
+
+  return { md, part, one, line, tex, symbols, strip, chip, refs, refsOf, tikzPre, toCP, fromCP, isEx, lone, isItem, hidesAnswer, own, KINDS, isKind, CODE, deep, nest, toc, tocName, target, keep, esc, LABELS };
 }
 root.MdRender = { make, esc };
 if (typeof module !== 'undefined') module.exports = { make, esc };

@@ -11,14 +11,16 @@ export async function boot({ shots, sheet } = {}) {
   const ch = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--user-data-dir=' + prof, 'about:blank'], { stdio: 'ignore' });
   let dp; for (let i = 0; i < 80 && !dp; i++) { await sleep(150); try { dp = fs.readFileSync(prof + '/DevToolsActivePort', 'utf8').split('\n')[0]; } catch { /* 还没起来 */ } }
   const t = (await (await fetch(`http://127.0.0.1:${dp}/json`)).json()).find(x => x.type === 'page'), ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
-  let id = 0; const wait = new Map(), errs = [];
-  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id) { wait.get(m.id)?.(m); wait.delete(m.id); } else if (m.method === 'Runtime.exceptionThrown') errs.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errs.push(m.params.entry.text + ' ' + (m.params.entry.url || '')); };
+  let id = 0; const wait = new Map(), errs = [], reqs = [];      /* reqs：页面发出的每个请求（先 send('Network.enable')），查导出的文件有没有去外面取东西 */
+  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id) { wait.get(m.id)?.(m); wait.delete(m.id); } else if (m.method === 'Runtime.exceptionThrown') errs.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errs.push(m.params.entry.text + ' ' + (m.params.entry.url || '')); else if (m.method === 'Network.requestWillBeSent') reqs.push(m.params.request.url); };
   const send = (method, params = {}) => new Promise(r => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
   const ev = async x => { const r = await send('Runtime.evaluate', { expression: x, returnByValue: true, awaitPromise: true, userGesture: true }); if (r.result.exceptionDetails) throw new Error(x.slice(0, 200) + '\n' + r.result.exceptionDetails.exception?.description); return r.result.result.value; };
   const mouse = (type, x, y, n = 1) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: n });
-  const b = { tmp, course, file, port, url, env, cli, send, ev, errs, sleep, read: () => fs.readFileSync(b.file, 'utf8'), write: s => fs.writeFileSync(b.file, s) };
+  const b = { tmp, course, file, port, url, env, cli, send, ev, errs, reqs, sleep, read: () => fs.readFileSync(b.file, 'utf8'), write: s => fs.writeFileSync(b.file, s) };
   b.size = (w, h = 950) => send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: false });
-  b.go = async u => { await send('Page.navigate', { url: u }); await sleep(900); };
+  /* 打开磁盘上的文件（导出的 .html）时把网络整个关掉：就算哪天导出写坏了、文件要去外面取东西，测试里也出不去；想取的那一下照样记在 reqs 里，查得到 */
+  let shut = false;
+  b.go = async u => { const f = u.startsWith('file:'); if (f || shut) { await send('Network.enable'); await send('Network.setBlockedURLs', { urls: f ? ['http://*', 'https://*', 'ws://*', 'wss://*', 'ftp://*'] : [] }); shut = f; } await send('Page.navigate', { url: u }); await sleep(900); };
   b.dark = v => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: v ? 'dark' : 'light' }] });
   b.shot = async (n, full) => { if (!shots) return; const h = full ? await ev('Math.ceil(document.documentElement.scrollHeight)') : await ev('innerHeight'); const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: !!full, ...(full ? { clip: { x: 0, y: 0, width: await ev('innerWidth'), height: Math.min(h, 3000), scale: 1 } } : {}) }); fs.writeFileSync(`${shots}/${n}.png`, Buffer.from(r.result.data, 'base64')); };
   b.move = (x, y) => send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });

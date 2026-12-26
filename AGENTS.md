@@ -38,14 +38,14 @@
 跟着来的几条规矩：
 
 - 批注文件里新的记录种类、新的字段只能是「多出来的」。1.2 的代码要读得了新代码写下的东西，退回上一版才安全。加了新记录的功能，要用 `tests/oldreader.py` 加一个让 1.2 的代码去读的测试。
-- 规则写在 Python 里（core、ops）。页面要用到推出来的结论，优先让服务算好放进数据里。同一条规则不要有第三份；非要有两份，就加测试把两份钉在一起（见 `tests/test_contract.py`）。
-- 引用方向：`mdnote_core` 只用标准库；`mdnote_ops` 只引用 core；服务和命令行引用它们；页面只说 HTTP；应用只通过本机 HTTP 和 `mdnote` 命令和工具打交道。
+- 规则写在 Python 里（core、ops）。页面要用到推出来的结论，优先让服务算好放进数据里。同一条规则不要有第三份；非要有两份，就加测试把两份钉在一起（见 `tests/test_contract.py`）。页面怎么摆的规矩（按标签看时留下什么、谁放在谁下面、目录）只在 `static/render.js` 里有一份，页面和导出共用，见 DECISIONS。
+- 引用方向：`mdnote_core` 只用标准库；`mdnote_ops` 只引用 core；`mdnote_export` 引用 core、ops、tikz；服务和命令行引用它们；页面只说 HTTP；应用只通过本机 HTTP 和 `mdnote` 命令和工具打交道。
 - 给用户看的字用平常的中文：短句、常用词，不用箭头和缩写。
 
 ## 怎么测
 
 ```bash
-tests/run.sh                 # 全部：底层、服务、约定、安装演练、渲染、无头 Chrome 十二组。同时跑，约一分钟
+tests/run.sh                 # 全部：底层、服务、约定、安装演练、渲染、无头 Chrome 十三组。同时跑，约一分钟
 NO_BROWSER=1 tests/run.sh    # 没有 Chrome 时：只跑不用浏览器的
 tests/webkit.sh              # Safari 的引擎。动了页面就要跑
 node tests/e2e.mjs 3         # 某一组没过，先单独再跑一次这一组

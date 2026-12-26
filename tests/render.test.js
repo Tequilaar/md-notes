@@ -46,6 +46,42 @@ ok(R.one('$$\na=1\n$$.\n\nMittel\n\n$$\nb=2\n$$').match(/class="tex disp"/g).len
 ok(/标签：必抄 因为/.test(vis('x\n') + un(R.part('### L-01 x\n标签：必抄 因为老师说\n', { level: 3, label: '待定' }).body.replace(/<[^>]*>/g, ''))), '标签行后面写了话就照样显示');
 ok(!nop(R.part('a\rb\r\rc <b>x</b>\n\n<div>\ny\n</div>\n').body), '单独的回车符');
 ok(/data-s="0" data-e="7"/.test(R.part('![a][b] x\n\n[b]: images/a.png\n', { refs: R.refs('[b]: images/a.png') }).body), '引用式图片有位置');
+/* ---- 页面和导出共用的几条规则：哪一段是什么、放在谁下面、按标签看时留下什么、目录列什么、链接指到哪里 ---- */
+{
+  const P = (key, level, title, label, id) => ({ key, level, title, label: label || null, id: id === undefined ? (/^[A-Z]{1,3}\d{0,2}-(?:\d+e\d+|e\d+|\d+)/.exec(title) || [''])[0] : id, raw: '#'.repeat(level) + ' ' + title + '\n' });
+  /* 五级的小抄：模块 → 题型 → 分类 → 条目；题目是题型下面单独的例题 */
+  const deep = [
+    P('front', 0, ''), P('T', 1, 'Test'), P('T/A', 2, 'A · 甲'), P('T/A/A1', 3, 'A1 · 题型一'), P('T/A/A1/知识点', 4, '知识点'), P('A1-01', 5, 'A1-01 表', '必抄'), P('A1-02', 5, 'A1-02 只是待定', '待定'),
+    P('T/A/A1/题目', 4, '题目'), P('A1-e1', 5, 'A1-e1 一道题'), P('A1-e1/解答', 6, '解答'),
+    P('T/B', 2, 'B · 乙'), P('T/B/B1', 3, 'B1 · 题型二'), P('T/B/B1/易错', 4, '易错'), P('B1-01', 5, 'B1-01 可删的', '可删'), P('B1-02', 5, 'B1-02 没写标签'),
+  ];
+  const rows = { 'A1-01': ['必抄', '可删'], 'A1-02': ['待定', '待定'] }, rowsOf = p => rows[p.key] || [];
+  const off = l => [...R.keep(deep, l, rowsOf).off].sort().join(' '), shown = l => [...R.keep(deep, l, rowsOf).items].sort().join(' ');
+  ok(R.isItem(deep[5]) && !R.isItem(deep[8]) && R.isEx(deep[8]) && R.lone(deep[8]) && !R.lone({ id: 'L-02e1' }) && R.isEx({ id: 'L-02e1' }) && R.hidesAnswer(deep[9]) && !R.hidesAnswer({ title: '解答方法' }) && R.isKind(deep[4]) && !R.isKind(deep[3]), '哪一段是什么');
+  ok(shown('必抄') === 'A1-01', '必抄：有带标签的行，就看有没有一行对得上 ' + shown('必抄'));
+  ok(shown('可删') === 'A1-01 B1-01', '可删：表里有一行可删的条目也算；自己标着可删的算 ' + shown('可删'));
+  ok(shown('待定') === 'A1-02 B1-02', '待定：没写标签的条目算待定；A1-01 的行没有一行是待定，不算 ' + shown('待定'));
+  ok(off('必抄') === ['A1-02', 'A1-e1', 'B1-01', 'B1-02', 'T/A/A1/题目', 'T/B', 'T/B/B1', 'T/B/B1/易错', 'front'].sort().join(' '), '必抄：没有要显示的条目的模块、题型、分类都不显示；全文的名字一直在 ' + off('必抄'));
+  ok(off('待定').split(' ').includes('A1-e1') && off('待定').split(' ').includes('T/A/A1/题目') && !off('待定').split(' ').includes('T/B'), '按标签看时，题型下面的题目都不显示 ' + off('待定'));
+  ok(R.keep(deep, '必抄', rowsOf).row('必抄') && !R.keep(deep, '必抄', rowsOf).row('可删'), '表格里只留对得上的行');
+  ok([...R.keep(deep, '待定', null, new Set(['B1-01'])).off].includes('A1-02') && ![...R.keep(deep, '待定', null, new Set(['B1-01'])).off].includes('B1-01'), '页面点筛选时定下来的那些条目，之后照着它算');
+  /* 三级的小抄：条目下面的例题放进「例题 N 道」，只看必抄时不显示 */
+  const flat = [P('T', 1, 'Test'), P('T/L', 2, 'L · 甲'), P('L-01', 3, 'L-01 条目', '待定'), P('L-01e1', 4, 'L-01e1 例题'), P('L-01e1/解答', 5, '解答'), P('L-01/注', 4, '注'), P('L-02', 3, 'L-02 另一条', '必抄')];
+  ok([...R.keep(flat, '必抄', () => []).off].sort().join(' ') === 'L-01 L-01e1' && [...R.keep(flat, '待定', () => []).off].sort().join(' ') === 'L-02', '三级：必抄不带例题，别的标签带 ' + [...R.keep(flat, '待定', () => []).off]);
+  const at = R.nest(flat, true);
+  ok(at.map(a => a.up).join() === '-1,0,1,2,3,2,1' && at.map(a => +a.ex).join('') === '0001000', '谁放在谁下面 ' + at.map(a => a.up + (a.ex ? 'e' : '')).join());
+  ok(R.nest(flat, false).every(a => !a.ex) && R.nest(deep, true).every(a => !a.ex), '不是小抄、或者是题型下面单独的题目：不进「例题 N 道」');
+  ok(R.deep(deep, true) && !R.deep(flat, true) && !R.deep(deep, false), '五级还是三级');
+  const t5 = R.toc(deep, true), t3 = R.toc(flat, true);
+  ok(t5[0].name && t5[0].d === 0 && t5.filter(r => r.d < 2 && !r.name).map(r => r.p.key).join() === 'T/A,T/A/A1,T/B,T/B/B1' && t5.some(r => r.p.key === 'A1-01' && r.d === 3) && !t5.some(r => r.p.key === 'A1-e1/解答'), '五级的目录 ' + t5.map(r => r.p.key + ':' + r.d).join());
+  ok(t3.map(r => r.p.key + ':' + r.d).join() === 'T:0,T/L:0,L-01:1,L-02:1', '三级的目录不列例题 ' + t3.map(r => r.p.key + ':' + r.d).join());
+  ok(JSON.stringify(R.tocName(deep[3])) === '{"code":"A1","text":"题型一"}' && JSON.stringify(R.tocName(deep[5])) === '{"code":"","text":"表"}' && R.tocName({ title: '随便', id: '' }).text === '随便', '目录里一行写什么');
+  ok(R.target(deep, 'a1-01') === deep[5] && R.target(deep, 'A1') === deep[3] && R.target(deep, 'a1 · 题型一') === deep[3] && R.target(deep, '没有') === null, '文内链接指到哪一段');
+  ok(R.line('**粗** $x$') .startsWith('<strong>') && !/data-[se]=/.test(R.line('**粗** $x$')), '一行字不带位置');
+  ok(R.fromCP('a😀b', 2) === 3 && R.toCP('a😀b', 3) === 2 && R.fromCP('abc', 2) === 2, '字数和 UTF-16 位置互换');
+  ok(R.tikzPre([{ raw: '```tikz preamble\n\\usetikzlibrary{x}\n```\n' }, { raw: '~~~tikz preamble\nB\n~~~\n' }]) === '\\usetikzlibrary{x}\nB' && Object.keys(R.refsOf([{ raw: '[a]: https://example.org\n' }])).length === 1, '全文的 tikz 前言和引用式链接');
+}
+
 /* 真实笔记（只读）：参数里给文件 */
 const fs = require('fs'), split = t => { const out = []; let cur = '', fence = null; for (const l of t.split(/(?<=\n)/)) { const f = /^[ \t]*(`{3,}|~{3,})(.*)$/m.exec(l); if (fence) { if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null; } else if (f) fence = f[1]; else if (/^ {0,3}#{1,6}[ \t]/.test(l)) { out.push(cur); cur = ''; } cur += l; } out.push(cur); return out; };
 for (const f of process.argv.slice(2)) {

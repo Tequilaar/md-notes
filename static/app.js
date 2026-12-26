@@ -25,9 +25,7 @@ function h(tag, props, ...kids) {
   return e;
 }
 const btn = (label, onclick, cls = '', props = {}) => h('button' + (cls ? '.' + cls.split(' ').join('.') : ''), { type: 'button', onclick, ...props }, label);
-const astral = s => /[\ud800-\udfff]/.test(s);
-const toCP = (raw, i) => astral(raw) ? [...raw.slice(0, i)].length : i;                /* 服务器按字数，浏览器按 UTF-16 */
-const fromCP = (raw, i) => astral(raw) ? [...raw].slice(0, i).join('').length : i;
+const { toCP, fromCP } = R;                                  /* 服务器按字数，浏览器按 UTF-16 */
 const partOf = k => S.doc.parts.find(p => p.key === k);
 const pad = n => String(n).padStart(2, '0');
 function when(iso) {
@@ -252,9 +250,38 @@ function moreMenu(at) {
     h('hr'),
     item('全部收起', () => foldAll(true)), item('全部展开', () => foldAll(false)),
     h('hr'),
+    item('导出…', () => exportForm(at), '做成一个自己就能看的 .html，能发给别人、在手机上看、打印'),
     item((d.strict ? '✓ ' : '') + '先同意再改', () => run('/api/mode', { strict: !d.strict }, () => toast(d.strict ? '已关掉：别的程序改了文件，这里会直接显示新内容' : '已打开：别的程序改了文件，会先问你')), d.strict ? 'AI 直接改了文件时，这里仍显示你认可的版本并问你' : '现在：文件被别的程序改了，会直接显示新内容'),
     VERSION && h('hr'), VERSION && h('div.none.ver', {}, 'MD 批注 ' + VERSION),
   ]);
+}
+/* 导出：只读。服务把一个 .html 写进数据文件夹的 exports，这里只是把几个选项送过去；选项和 mdnote export 的一样 */
+function exportForm(at) {
+  const d = S.doc, o = S.exp = { solutions: 'fold', examples: true, columns: 1, marks: false, pdf: false, ...S.exp, only: S.filter || '' };      /* 条目先跟着现在按哪个标签看 */
+  const seg = (k, opts) => h('span.seg', { role: 'group' }, opts.map(([v, t]) => btn(t, e => { o[k] = v; [...e.currentTarget.parentElement.children].forEach(b => { const on = b === e.currentTarget; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); }, o[k] === v ? 'on' : '', { 'aria-pressed': String(o[k] === v) })));
+  const row = (t, x) => h('div.frow', {}, h('span', {}, t), x);
+  const tick = (k, t) => h('label.frow', {}, h('input', { type: 'checkbox', checked: !!o[k], onchange: e => { o[k] = e.target.checked; } }), h('span', {}, t));
+  const msg = h('span.msg'), go = btn('导出', async () => {
+    go.disabled = true; go.textContent = '正在导出…'; msg.textContent = '';
+    try {
+      const j = await call('/api/export', { f: S.id, ...o });
+      closeMenu();
+      toast(`已导出：${j.name}${j.pdf ? '，还有一份 PDF' : ''}`, '在访达里显示', () => call('/api/export/reveal', { name: j.pdf || j.name }).catch(e => toast(e.msg)), 20000);
+      if (j.notes.length) toast(j.notes.join('；'), '知道了', () => {}, 20000);
+    } catch (e) { go.disabled = false; go.textContent = '导出'; msg.textContent = e.msg; }
+  }, 'main');
+  const m = menu(at, [
+    h('b', {}, '导出成一个 .html'),
+    d.sheet && row('条目', seg('only', [['', '全部'], ...LABELS.map(l => [l, l])])),
+    d.sheet && row('解答', seg('solutions', [['fold', '收着'], ['show', '展开'], ['hide', '不要']])),
+    row('打印', seg('columns', [[1, '一栏'], [2, '两栏'], [3, '三栏'], [4, '四栏']])),
+    d.sheet && tick('examples', '带上例题和题目'),
+    tick('marks', '把我做的标记画成底色'),
+    tick('pdf', '再做一份 PDF（要有 Google Chrome）'),
+    h('small', {}, '只有正文和标签，批注不在里面。不改 MD。文件放进本机数据文件夹的 exports，导出后可以在访达里显示。'),
+    h('div.frow', {}, go, btn('取消', closeMenu), msg),
+  ]);
+  m.classList.add('form'); m.setAttribute('role', 'dialog'); m.setAttribute('aria-label', '导出');
 }
 function copyForAI() {
   const t = `请处理这个文件里等回答的批注。先运行：\nmdnote todo "${S.doc.path}"\n用法见 mdnote --help${GUIDE ? ' 和 ' + GUIDE : ''}。不要直接改 MD 正文，修改用 mdnote suggest 提出来，由我决定。`;
@@ -290,9 +317,8 @@ function notices() {
 /* ---------------------------------------------------------------- 正文 */
 const nodes = new Map();                                    /* 段名 → {el, sig, …}，没变的段不重画 */
 let shape = '';
-const isEx = p => /e\d+$/.test(p.id || ''), lone = p => /-e\d+$/.test(p.id || ''), isItem = p => !!p.id && !isEx(p);      /* lone：题型下面「题目」里的一道，各自收起 */
-const KINDS = ['知识点', '解答方法', '题目', '易错'], isKind = p => p.level > 2 && KINDS.includes(p.title);
-const hidesAnswer = p => /^(解答(?!方法)|答案|Lösung|Solution)/i.test(p.title);
+const { isEx, lone, isItem, hidesAnswer } = R;              /* 哪一段是条目、例题、解答：和导出共用，写在 render.js。lone：题型下面「题目」里的一道，各自收起 */
+const { KINDS, isKind, CODE } = R;
 const isFold = (k, p) => S.folds[k] !== undefined ? S.folds[k] : S.doc.sheet && !!p && (hidesAnswer(p) || lone(p));
 
 /* 建议里没变的头尾不重复显示；不在公式、粗体中间切开 */
@@ -306,7 +332,7 @@ function trim(a, b) {
   while (q && (!even(a.slice(a.length - q)) || (word.test(a[a.length - q]) && (word.test(a[a.length - q - 1] || '') || word.test(b[b.length - q - 1] || ''))))) q--;
   return [p, q];
 }
-const lineMd = s => R.one(s, S.id).replace(/^<p[^>]*>|<\/p>\s*$/g, '').replace(/ data-[sel]="\d+(?:,\d+)?"/g, '');      /* 里面的位置是建议自己的，不是正文的 */
+const lineMd = s => R.line(s, S.id);                         /* 里面的位置是建议自己的，不是正文的 */
 function sugParts(s) {
   const k = [s.old, s.new, s.pos && s.pos.s].join('\n');
   if (!(s._t && s._t.k === k)) s._t = { k, ...widen(s) };
@@ -366,7 +392,7 @@ function fill(n, p) {
   const sig = JSON.stringify([p.raw, p.label, p.locked, !!ed, ins, ask.map(s => s.id), S.doc.sheet, fresh(p)]);
   if (n.sig === sig) return;
   n.sig = sig; n.el.classList.toggle('locked', !!p.locked); n.el.classList.toggle('fo', !!S.doc.sheet && (lone(p) || hidesAnswer(p)));
-  const it = isItem(p) ? (LABELS.includes(p.label) ? p.label : '待定') : '';
+  const it = isItem(p) ? R.own(p) : '';
   let r;
   try { r = R.part(p.raw, { f: S.id, level: p.level, label: it, ins, refs: S.refs }); } catch (e) { r = { head: esc(p.title), body: `<p class="def">这一段排版出错，下面是原文：</p><pre>${esc(p.raw)}</pre>` }; console.error(e); }
   const tools = h('span.tools.no', {}, btn('编辑', () => edit(p.key), 'bare e'), p.level ? btn('批注', () => compose({ unit: p.key }), 'bare') : null,
@@ -392,7 +418,7 @@ function fill(n, p) {
 }
 function draws(root) {
   root.querySelectorAll('figure.tikz').forEach(async f => {
-    const pre = S.doc.parts.map(p => [...p.raw.matchAll(/^[ \t]*(`{3,}|~{3,})tikz[ \t]+preamble[^\n]*\n([\s\S]*?)\n[ \t]*\1/gmi)].map(m => m[2]).join('\n')).join('\n');
+    const pre = R.tikzPre(S.doc.parts);
     try { const j = await call('/api/tikz', { code: f.dataset.code, pre }); f.replaceChildren(h('img', { src: j.src, alt: 'LaTeX 图', onload: later })); } catch (e) { f.replaceChildren(h('pre.bad.no', {}, e.msg), h('pre', {}, f.dataset.code)); }
     later();
   });
@@ -404,21 +430,19 @@ function seen(p) { const s = seenSet(); S.doc.merged.filter(m => m.unit === p.id
 
 function draw() {
   const d = S.doc, focus = keepFocus();
-  S.refs = R.refs(d.parts.map(p => /^ {0,3}\[[^\]]+\]:/m.test(p.raw) ? p.raw : '').join('\n'));
+  S.refs = R.refsOf(d.parts);
   const now = d.sheet + d.parts.map(p => p.level + p.key).join('\n');
   for (const p of d.parts) { if (!nodes.has(p.key)) nodes.set(p.key, build(p)); const n = nodes.get(p.key); n.el.className = n.el.className.replace(/\blv\d/, 'lv' + p.level); fill(n, p); }
   if (now !== shape) {                                     /* 段的顺序或层级变了：重新搭一遍，每段的内容沿用 */
     shape = now;
     const keys = new Set(d.parts.map(p => p.key));
     for (const k of [...nodes.keys()]) if (!keys.has(k)) { nodes.get(k).el.remove(); nodes.delete(k); }
-    const top = document.createDocumentFragment(), stack = [{ lv: 0, box: top }];
+    const top = document.createDocumentFragment(), at = R.nest(d.parts, d.sheet);      /* 谁放在谁下面：和导出共用，写在 render.js */
     nodes.forEach(n => { n.kids.textContent = ''; n.ex = null; });
-    for (const p of d.parts) {
-      const n = nodes.get(p.key);
-      if (p.level) while (stack.at(-1).lv >= p.level) stack.pop();
-      let box = stack.at(-1).box;
-      const up = stack.at(-1).n;
-      if (d.sheet && isEx(p) && !lone(p) && up) {                       /* 一个条目的例题放进同一个可收起的板块 */
+    d.parts.forEach((p, i) => {
+      const n = nodes.get(p.key), up = at[i].up < 0 ? null : nodes.get(d.parts[at[i].up].key);
+      let box = up ? up.kids : top;
+      if (at[i].ex) {                                        /* 一个条目的例题放进同一个可收起的板块 */
         if (!up.ex) {
           const key = 'ex:' + up.el.dataset.k, b = h('div.exb', {}), t = h('button.exh', { type: 'button', onclick: () => setFold(key, !b.hidden) });
           up.ex = { t, b, key };
@@ -427,9 +451,8 @@ function draw() {
         box = up.ex.b;
       }
       box.append(n.el);
-      if (p.level) stack.push({ lv: p.level, box: n.kids, n });
-    }
-    docEl.replaceChildren(h('div' + (d.sheet && d.parts.some(isKind) ? '.deep' : ''), {}, top));
+    });
+    docEl.replaceChildren(h('div' + (R.deep(d.parts, d.sheet) ? '.deep' : ''), {}, top));
   }
   for (const f of Object.keys(S.drafts)) if (f.startsWith('add:')) placeForm(f);
   folds(); marks(); outline(); syncCards(); head(); notices(); focus(); layout();
@@ -536,14 +559,7 @@ function goto(id) {
 /* ---------------------------------------------------------------- 左边的目录 */
 let spotRaf = 0, tocSig = '';
 new ResizeObserver(() => document.documentElement.style.setProperty('--bh', bar.offsetHeight + 'px')).observe(bar);      /* 窄窗口里顶栏会变成两三行 */
-function rows() {                                           /* 目录里列哪些标题：两层一直在，第三层只列现在这一节的 */
-  const deep = S.doc.sheet && S.doc.parts.some(isKind);      /* 模块 → 题型 → 知识点 / 题目 → 条目 */
-  const ps = S.doc.parts.filter(p => p.level && !(S.doc.sheet && (deep ? p.level > 5 : isEx(p) || p.level > 3)));
-  const one = ps.length > 1 && ps[0].level === Math.min(...ps.map(p => p.level)) && ps.filter(p => p.level === ps[0].level).length === 1;      /* 只有一个最大的标题，就是全文的名字 */
-  const base = ps.length ? Math.min(...ps.slice(one ? 1 : 0).map(p => p.level)) : 1;
-  return ps.map((p, i) => ({ p, d: one && !i ? 0 : p.level - base, name: one && !i })).filter(r => r.d < (deep ? 4 : 3));
-}
-const CODE = /^([A-Z]{1,3}\d{0,2})\s*[·:：]\s*(.+)$/;
+const rows = () => R.toc(S.doc.parts, S.doc.sheet);          /* 目录里列哪些标题：两层一直在，第三层只列现在这一节的。规则和导出共用，写在 render.js */
 function outline() {
   const rs = S.doc.parts.length > 1 ? rows() : [], sig = S.id + JSON.stringify(rs.map(r => [r.p.key, r.p.title, r.d]));
   toc.dataset.n = rs.length;
@@ -552,10 +568,10 @@ function outline() {
   if (sig !== tocSig) {
     tocSig = sig; let up = '';
     toc.replaceChildren(...rs.map(r => {
-      const m = CODE.exec(r.p.title), id = r.p.id && r.p.title.startsWith(r.p.id) ? r.p.title.slice(r.p.id.length).replace(/^[\s·:：]+/, '') : '';
+      const nm = R.tocName(r.p);
       if (r.d < 2) up = r.d ? r.p.key : '';
       const row = btn('', () => { jump(r.p.key); if (slim.matches) showToc(false, true); }, `t${r.d}` + (r.name ? ' tn' : ''), { 'data-go': r.p.key, 'data-u': r.d > 1 ? up : '', title: r.p.title });
-      row.append(...[m && !id && h('b', {}, m[1]), h('span', { html: lineMd(id || (m ? m[2] : r.p.title)) })].filter(Boolean));
+      row.append(...[nm.code && h('b', {}, nm.code), h('span', { html: lineMd(nm.text) })].filter(Boolean));
       return row;
     }));
   }
@@ -597,15 +613,10 @@ const rowText = tr => [...tr.cells].filter(c => !c.classList.contains('lc')).map
 function filter(l) {
   const still = S.home && Math.abs(scrollY - S.home.y) < 3, a = still ? S.home.a : here();      /* 看完标签没滚动过：回到原来读的地方 */
   S.filter = l; S.shown = null;
-  if (l) {                                                 /* 按现在的标签定一次；之后改了标签的先变灰，不马上消失 */
-    const items = new Set(), rows = new Set();
-    for (const p of S.doc.parts) {
-      if (!isItem(p)) continue;
-      const rs = [...nodes.get(p.key).bd.querySelectorAll('tr[data-lab]')], hit = rs.filter(r => r.dataset.lab === l);
-      hit.forEach(r => rows.add(p.key + rowText(r)));
-      if ((rs.length ? hit.length : 0) || (!rs.length && (LABELS.includes(p.label) ? p.label : '待定') === l)) items.add(p.key);
-    }
-    S.shown = { items, rows };
+  if (l) {                                                 /* 按现在的标签定一次；之后改了标签的先变灰，不马上消失。留下什么的规则在 render.js 的 keep，和导出共用 */
+    const trs = p => [...nodes.get(p.key).bd.querySelectorAll('tr[data-lab]')], k = R.keep(S.doc.parts, l, p => trs(p).map(r => r.dataset.lab)), rows = new Set();
+    for (const p of S.doc.parts) if (k.items.has(p.key)) trs(p).filter(r => k.row(r.dataset.lab)).forEach(r => rows.add(p.key + rowText(r)));
+    S.shown = { items: k.items, rows };
   }
   marks(); updateHead(); layout(); if (a) back(a); else if (still) scrollTo(0, 0);
   S.home = l ? { a, y: scrollY } : null; S.at = null; spot();
@@ -613,15 +624,15 @@ function filter(l) {
   if (l && hid) toast(`另外有 ${hid} 条批注在没显示的条目里`);
 }
 function marks() {
-  const f = S.shown, l = S.filter;
+  const f = S.shown, l = S.filter, off = f ? R.keep(S.doc.parts, l, null, f.items).off : null;
   for (const p of S.doc.parts) {
-    const n = nodes.get(p.key), it = isItem(p), box = !it && !isEx(p) && !p.key.split('/').some(k => /^[A-Z]{1,3}\d{0,2}-/.test(k));      /* box：模块、题型、分类 */
-    n.el.classList.toggle('off', !!f && (it ? !f.items.has(p.key) : !p.level ? true : box && p.level > 1 ? !S.doc.parts.some(q => f.items.has(q.key) && n.el.contains(nodes.get(q.key).el)) : isEx(p) && (l === '必抄' || lone(p))));
+    const n = nodes.get(p.key), it = isItem(p);
+    n.el.classList.toggle('off', !!f && off.has(p.key));
     const rs = [...n.bd.querySelectorAll('tr[data-lab]')];
-    n.el.classList.toggle('stale', !!f && it && !rs.length && (LABELS.includes(p.label) ? p.label : '待定') !== l);
+    n.el.classList.toggle('stale', !!f && it && !rs.length && R.own(p) !== l);
     rs.forEach(r => { r.classList.toggle('off', !!f && !f.rows.has(p.key + rowText(r))); r.classList.toggle('stale', !!f && r.dataset.lab !== l); });
-    if (n.ex) n.ex.t.parentElement.hidden = !!f && l === '必抄';
   }
+  nodes.forEach(n => { if (n.ex) n.ex.t.parentElement.hidden = !!f && [...n.ex.b.children].every(c => c.classList.contains('off')); });      /* 里面的例题一道都不显示：「例题 N 道」那一条也不要 */
   toc.querySelectorAll('[data-go]').forEach(b => { const n = nodes.get(b.dataset.go); b.hidden = !!n && !!n.el.closest('.off'); });
 }
 function labelMenu(chip) {
@@ -1128,7 +1139,7 @@ function link(a) {
   const u = a.dataset.href || '';
   if (/^(https?|mailto):/i.test(u)) return void window.open(u, '_blank', 'noopener,noreferrer');
   let t = u; try { t = decodeURIComponent(u); } catch (x) { /* 原样 */ }
-  if (t.startsWith('#')) { const k = t.slice(1).toLowerCase().replace(/[\s-]+/g, ''), p = S.doc.parts.find(p => (p.id || '').toLowerCase() === t.slice(1).toLowerCase() || p.title.toLowerCase().replace(/[\s-]+/g, '') === k) || S.doc.parts.find(p => p.title.split(/[\s·:：]/)[0].toLowerCase() === t.slice(1).toLowerCase()); if (!p) return toast('找不到这个标题'); history.replaceState({ y: scrollY, at: here() }, ''); history.pushState({ k: p.key }, ''); return jump(p.key); }      /* 浏览器的后退能回到点链接的地方 */
+  if (t.startsWith('#')) { const p = R.target(S.doc.parts, t.slice(1)); if (!p) return toast('找不到这个标题'); history.replaceState({ y: scrollY, at: here() }, ''); history.pushState({ k: p.key }, ''); return jump(p.key); }      /* 浏览器的后退能回到点链接的地方 */
   t = t.replace(/^file:\/\//, '').replace(/#.*$/, '');
   if (/\.(md|markdown)$/i.test(t)) return call('/api/open', { path: t.startsWith('/') ? t : S.doc.dir + '/' + t }).then(j => open(j.id), x => toast(x.msg));
   toast('这是本机文件：' + t);
