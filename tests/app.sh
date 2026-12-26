@@ -227,16 +227,7 @@ fi
 
 # 八、要到最前面的那一组。只在 MDNOTE_TEST_FRONT=1 时跑（那时只跑这一组）
 if [ "${MDNOTE_TEST_FRONT:-}" = 1 ]; then
-    if [ "${MDNOTE_TEST_STUDY:-}" = 2 ]; then      # 研究用：同一组连跑四遍，只换送按键的办法（send 直接交给应用，post 排进应用的事件队列）
-        for k in send post post send; do
-            echo "== 这一遍送按键的办法：${k}"
-            rm -rf "$t/data" "$t/prefs.plist" "$c/images" "$c/Test_CheatSheet.批注.jsonl"; cp tests/sample.md "$c/Test_CheatSheet.md"      # 每一遍都从头来：记录、窗口的记忆、文件都换回原样
-            export MDNOTE_TEST_KEYS="${k}"; run front
-        done
-        unset MDNOTE_TEST_KEYS
-    else
-        run front
-    fi
+    run front
     no "有对话框开着时被 kill，服务也没有留下来" up
 else
     echo "另有 ${later:-十几} 项要窗口真的在最前面、或者要用剪贴板，这次没有测。要测：MDNOTE_TEST_FRONT=1 tests/app.sh（窗口会出现并拿走键盘，先问过正在用电脑的人）"
