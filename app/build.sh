@@ -11,7 +11,7 @@
 #   MDNOTE_APP_NAME    应用的名字（MD 批注）
 #   CODESIGN_IDENTITY  签名用的身份（-，也就是只在本机有效的临时签名）
 # 测试用的那一份：MDNOTE_BUNDLE_ID=local.md-notes.test MDNOTE_APP_NAME="MD 批注 Test"。标识以 .test 结尾时会多编进 tests/app.swift，
-# 并且不上 Dock（LSUIElement）：它是给 tests/app.sh 安静地跑的，不是给人点开用的。
+# 并且一启动就是不上 Dock、系统不许它到最前面的后台程序（LSBackgroundOnly）：它是给 tests/app.sh 安静地跑的，不是给人点开用的。
 set -euo pipefail
 cd "$(dirname "$0")"
 B=build.noindex
@@ -53,7 +53,7 @@ build() {
         plutil -replace "${kv%%=*}" -string "${kv#*=}" "$plist"
     done
     plutil -replace MDNotePort -integer "$PORT" "$plist"
-    case "$ID" in *.test) plutil -insert LSUIElement -bool true "$plist" ;; esac
+    case "$ID" in *.test) plutil -insert LSBackgroundOnly -bool true "$plist" ;; esac
     plutil -lint -s "$plist"
     if [ ! -f $B/AppIcon.icns ] || [ make-icon.swift -nt $B/AppIcon.icns ]; then
         local s="$B/AppIcon.iconset" x; rm -rf "$s"; mkdir -p "$s"; swift make-icon.swift $B/icon.png >&2

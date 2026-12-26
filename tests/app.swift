@@ -2,7 +2,7 @@
 // tests/app.sh 用环境变量 MDNOTE_TEST_SCENARIO 选一段来跑；结果一行一行写到 MDNOTE_TEST_OUT，然后正常退出应用。
 //
 // 平时是「安静」地跑，不打扰正在用电脑的人（开关是 MDNOTE_TEST_FRONT：不设就是安静）：
-//   · 应用不上 Dock、不到最前面。有谁想把它叫到最前面，只记一笔，不照办。
+//   · 应用不上 Dock，系统也不许它到最前面（.prohibited）。有谁想把它叫到最前面，只记一笔，不照办。
 //   · 窗口几乎全透明（不透明度 0.01）、点不到、排在所有窗口后面，不会成为当前窗口。
 //   · 提示框、对话框、选文件和打印的面板、「关于」、浏览器、访达，都只记下来不摆出来，由测试替人回答。
 //   · 不读也不写系统的剪贴板；不发系统级的按键和鼠标（按键是直接交给窗口的）。
@@ -142,7 +142,9 @@ final class TestHook {
         MainActor.assumeIsolated {
             let me = TestApplication.shared as! TestApplication       // 要赶在别处用到 NSApplication.shared 之前，应用对象才是这一种
             me.quiet = !front
-            me.setActivationPolicy(front ? .regular : .accessory)
+            // 安静时是「不许到最前面」这一档（测试用的那一份启动时就是，见 app/build.sh 的 LSBackgroundOnly），这里再明说一遍。
+            // 光是「不上 Dock」（.accessory）不够：最前面的程序退出、隐藏时，系统照样会挑中它（tests/wk.swift 2026-12-26 遇到过一次）。
+            me.setActivationPolicy(front ? .regular : .prohibited)
             let h = TestHook(app, me); shared = h
             h.wire()
             DispatchQueue.main.async { MainActor.assumeIsolated { _ = Task { @MainActor in await h.run(s) } } }
@@ -151,13 +153,28 @@ final class TestHook {
     }
     init(_ app: App, _ me: TestApplication) { self.app = app; self.me = me }
 
+    /// 万一被系统推到了最前面：把位置交给本来该轮到的程序（屏幕上最靠前的那个别人的普通窗口的主人；一个都没有就交给访达）。
+    static func passOn() {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var next: NSRunningApplication? = nil
+        for x in list {
+            guard (x[kCGWindowLayer as String] as? Int) == 0, let pid = x[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  (x[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                  let r = NSRunningApplication(processIdentifier: pid), r.activationPolicy == .regular, !r.isHidden else { continue }
+            next = r; break
+        }
+        guard let to = next ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else { NSApp.deactivate(); return }
+        NSApp.yieldActivation(to: to); to.activate(from: .current, options: [])
+    }
+
     /// 把应用往屏幕上摆东西的那几个口子（app/Desk.swift）换掉。浏览器、邮件、访达两种跑法都只记下来；其余的只在安静时换。
     func wire() {
         Desk.outside = { self.opened.append($0) }
         Desk.refused = { self.refused.append($0) }
         Desk.reveal = { self.revealed.append($0) }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in
-            MainActor.assumeIsolated { self.me.came += 1; if self.me.quiet { NSApp.deactivate() } }      // 安静时万一到了最前面：马上让开，并算这一段不对
+            MainActor.assumeIsolated { self.me.came += 1; if self.me.quiet { TestHook.passOn() } }      // 安静时万一到了最前面：马上让给本来该轮到的程序，并算这一段不对
         }
         guard me.quiet else {
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in self.downs += 1; return e }
