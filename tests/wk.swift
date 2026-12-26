@@ -1,6 +1,6 @@
 // 在 Safari 的引擎（WKWebView）里用真的鼠标、键盘事件走一遍。用法：wk <网址> <截图.png>
 // 这些事件是直接交给网页视图的，不经过系统，所以不会动到正在用电脑的人的鼠标和键盘。也不碰剪贴板（贴图用页面里合成的事件）。
-// 窗口要在屏幕上页面才会排版，但它几乎全透明（0.01）、点不到、排在所有窗口后面，不会成为当前窗口；进程不上 Dock、不到最前面。
+// 窗口要在屏幕上页面才会排版，但它几乎全透明（0.01）、点不到、排在所有窗口后面，不会成为当前窗口；进程不上 Dock，系统也不许它到最前面。
 // 可以用 tests/quiet.swift 一边跑一边取样核对。
 import AppKit
 import WebKit
@@ -78,6 +78,28 @@ final class T: NSObject, WKNavigationDelegate {
         await press("#live .seg button", "全部")
         await press("[data-k=\"L-03\"] .chip"); await press(".menu button", "必抄"); check("改标签", await js("return document.querySelector('[data-k=\"L-03\"] .chip').textContent") as? String == "必抄")
         await press("[data-k=\"L-03\"] .chip"); await press(".menu button", "可删")
+        // 数标签、过标签：按钮和目录上有数；那一条只在开着时管 1、3、空格、左右和 Esc，打字、组字、按着 ⌘ 时不管；一次只定一条，能撤销。按键是页面里合成的，不经过系统
+        let nums = await js("return [...document.querySelectorAll('#live .seg button')].map(b=>b.dataset.n+(getComputedStyle(b,'::after').content==='none'?'?':'')).join()+'|'+[...document.querySelectorAll('#toc button')].filter(b=>b.dataset.n).map(b=>b.textContent+b.dataset.n+(b.title.includes('必抄 1 · 待定 1 · 可删 1')?'':'?')).join()") as? String
+        check("按钮和目录上有数", nums == "4,2,1,1|LLogic1", nums)
+        let keyJS = "const key=(k,o={},at=document.body)=>{const e=new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true,...o});if(o.code229)Object.defineProperty(e,'keyCode',{get:()=>229});at.dispatchEvent(e);return e.defaultPrevented},lab=async()=>(await (await fetch('/api/doc?f='+__mdnote.S.id)).json()).doc.parts.find(p=>p.key==='L-02').label,wait=ms=>new Promise(r=>setTimeout(r,ms)),rv=()=>{const e=document.querySelector('#rv'),c=document.querySelector('.rvc');return (e.hidden?'关':'开')+'|'+(e.hidden?'':(e.querySelector('.rvp')||{}).textContent||'')+'|'+(c?c.dataset.k:'')};"
+        let shut = await js(keyJS + "const a=[key('1'),key('3'),key(' '),key('ArrowRight'),key('Escape')].join();await wait(250);return a+'|'+await lab()+'|'+rv()") as? String
+        check("过标签关着：这几个键不拦、不定", shut == "false,false,false,false,false|待定|关||", shut)
+        await press("#live button", "过标签"); await nap(350)
+        let open = await js(keyJS + "const r=document.querySelector('.rvc').getBoundingClientRect();return rv()+'|'+(r.top>40&&r.top<document.querySelector('#rv').getBoundingClientRect().top)") as? String
+        check("过标签：出来一条，现在这条框起来、在眼前", open == "开|待定 1 条 · 第 1 条|L-02|true", open)
+        let inert = await js(keyJS + "const i=document.querySelector('#bar input');i.focus();const a=[key('1',{isComposing:true}),key('3',{code229:true}),key('1',{metaKey:true}),key('3',{ctrlKey:true}),key('1',{altKey:true}),key('1',{},i),key(' ',{},i)];i.blur();a.push(key('1',{repeat:true}));await wait(300);return a.join()+'|'+await lab()+'|'+rv()") as? String
+        check("组字、按着 ⌘ ⌃ ⌥、在输入框里、按住连发：都不定", inert == "false,false,false,false,false,false,false,true|待定|开|待定 1 条 · 第 1 条|L-02", inert)
+        let skip = await js(keyJS + "const a=[key(' '),key('ArrowLeft')].join();await wait(150);return a+'|'+await lab()+'|'+rv()+'|'+document.querySelector('#toast').innerText.includes('没有待定的了')") as? String
+        check("空格和左右键被这一条用掉，页面不跟着滚；什么都不改", skip == "true,true|待定|开|待定 1 条 · 第 1 条|L-02|true", skip)
+        let one = await js(keyJS + "const a=key('1');await wait(500);return a+'|'+await lab()+'|'+rv()+'|'+document.querySelector('#toast').innerText.includes('撤销')") as? String
+        check("按 1：这一条定成必抄，能撤销", one == "true|必抄|开|没有待定的条目了||true", one)
+        let back = await js(keyJS + "const a=key('ArrowLeft');await wait(300);const b=document.querySelector('#rv .l-0');return a+'|'+await lab()+'|'+rv()+'|'+(b?b.getAttribute('aria-pressed'):'')") as? String
+        check("定完以后按 ←：回到刚定的那一条，上面写着它已经是必抄", back == "true|必抄|开|待定 0 条 · 这一条已经是「必抄」|L-02|true", back)
+        await press("#toast button", "撤销"); await nap(450)
+        let undone = await js(keyJS + "return await lab()+'|'+rv()") as? String
+        check("撤销：标签回去，回到那一条", undone == "待定|开|待定 1 条 · 第 1 条|L-02", undone)
+        let esc = await js(keyJS + "key('Escape');await wait(200);const a=key('1');await wait(250);return rv()+'|'+a+'|'+await lab()+'|'+document.querySelectorAll('.rvc').length") as? String
+        check("Esc 关掉；关掉以后 1 又不管用了", esc == "关|||false|待定|0", esc)
         // 导出：小表单点得动，导出以后页面说一声；「在访达里显示」在演练模式下只应一声（tests/webkit.sh 设了 MDNOTE_OPEN_DRYRUN）
         await press("#bar button", "更多"); await press(".menu button", "导出…")
         check("导出的小表单出来了", await js("const m=document.querySelector('.menu.form');return !!m&&m.querySelectorAll('.seg').length===3&&m.querySelectorAll('input[type=checkbox]').length===3&&m.textContent.includes('批注不在里面')&&[...m.querySelectorAll('.seg')][2].textContent==='一栏两栏三栏四栏'") as? Bool == true)
@@ -102,7 +124,23 @@ final class T: NSObject, WKNavigationDelegate {
     }
     func webView(_ v: WKWebView, didFinish n: WKNavigation!) { Task { @MainActor in await run() } }
 }
-let a = Still.shared as! Still; a.setActivationPolicy(.accessory)
+// 「不许到最前面」这一档（.prohibited）：最前面的程序退出、隐藏或者关掉最后一个窗口时，系统会挑下一个有窗口的程序顶上去。
+// 以前这里用的是「不上 Dock」那一档（.accessory），那一档系统照样会挑中：2026-12-26 有一次就这样到了最前面四秒，键盘跟着过来了。
+let a = Still.shared as! Still; a.setActivationPolicy(.prohibited)
+/// 万一还是被推到了最前面：把位置交给本来该轮到的程序（屏幕上最靠前的那个别人的普通窗口的主人；一个都没有就交给访达），并算不对。
+func passOn() {
+    let me = ProcessInfo.processInfo.processIdentifier
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    var next: NSRunningApplication? = nil
+    for x in list {
+        guard (x[kCGWindowLayer as String] as? Int) == 0, let pid = x[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+              (x[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+              let r = NSRunningApplication(processIdentifier: pid), r.activationPolicy == .regular, !r.isHidden else { continue }
+        next = r; break
+    }
+    guard let to = next ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else { a.deactivate(); return }
+    a.yieldActivation(to: to); to.activate(from: .current, options: [])
+}
 // 拖选一长段字时，系统会在旁边摆出「写作工具」的小图标：一个不透明、点得到的小窗口，在这个进程名下。
 // 网页视图的「不要写作工具」设置拦不住它（试过），所以让系统「过一会儿摆出图标」那一步什么都不做。
 // 用的是系统没有公开的类；哪天它改了名字，这里就不起作用，最后「没有打扰人」那一项会如实报出来。
@@ -111,7 +149,7 @@ if let c: AnyClass = NSClassFromString("WTWritingTools"), let m = class_getInsta
     let nothing: @convention(block) (AnyObject, NSRect, AnyObject?, AnyObject?) -> Void = { _, _, _, _ in }
     method_setImplementation(m, imp_implementationWithBlock(nothing))
 }
-NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in a.came += 1; a.deactivate() }      // 万一到了最前面：马上让开，并算不对
+NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in a.came += 1; passOn() }      // 万一到了最前面：马上让给本来该轮到的程序，并算不对
 NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: nil) { n in      // 万一冒出别的窗口：马上弄成透明的，并算不对
     guard let x = n.object as? NSWindow, !(x is Pane), x.isVisible, x.alphaValue > 0.011 else { return }
     a.stray.append("\(type(of: x))"); x.alphaValue = 0; x.ignoresMouseEvents = true
