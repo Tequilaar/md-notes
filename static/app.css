@@ -1,4 +1,4 @@
-/* MD 批注的样式。颜色变量和「PDF 页对照」、工作台一致；跟随系统浅色 / 深色。 */
+/* MD 批注的样式。跟随系统浅色 / 深色。 */
 /* 夹在文字里的 ∀ ∧ ¬ ⇒ 用公式的字体，苹方里的太小 */
 @font-face { font-family: "MdSym"; src: url(katex/fonts/KaTeX_Main-Regular.woff2) format("woff2"); unicode-range: U+AC, U+2190-21FF, U+2200-22FF; size-adjust: 110%; }
 :root {

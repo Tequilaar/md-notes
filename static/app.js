@@ -3,6 +3,7 @@
 'use strict';
 const R = MdRender.make(markdownit, katex), esc = R.esc, LABELS = R.LABELS;
 const $ = s => document.querySelector(s), TOKEN = $('meta[name=mdnote-token]').content;
+const VERSION = $('meta[name=mdnote-version]')?.content || '', RELEASE = $('meta[name=mdnote-release]')?.content || '', GUIDE = $('meta[name=mdnote-guide]')?.content || '';      /* 服务告诉页面：自己是哪一版、装的是哪一份，给 AI 的说明放在哪里 */
 const bar = $('#bar'), notice = $('#notice'), stage = $('#stage'), docEl = $('#doc'), side = $('#side'), wires = $('#wires'), bands = $('#bands'), pop = $('#pop'), tray = $('#tray'), toc = $('#toc');
 const WHO = { user: '我', claude: 'Claude', codex: 'Codex', gemini: 'Gemini', tool: '工具' };
 const S = { id: null, doc: null, drafts: {}, folds: {}, filter: '', shown: null, done: false, active: null, sel: null, tray: null, down: false, ime: false, dirty: {}, last: null, find: null, edit: false, hl: [], at: null, hold: null };
@@ -88,11 +89,22 @@ function drafts(d) {                                        /* 浏览器一份�
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const x = !b[k] || (a[k] && a[k].t > b[k].t) ? a[k] : b[k]; if (x.v) out[k] = x.v; }
   return out;
 }
-setInterval(() => {
-  if (!Object.keys(S.dirty).length || !S.id) return;
+function flush() {                                          /* 把还没送到服务器的草稿送过去 */
+  if (!Object.keys(S.dirty).length || !S.id) return Promise.resolve();
   const set = S.dirty, id = S.id; S.dirty = {};
-  call('/api/drafts', { f: id, set }).catch(() => { if (S.id === id) S.dirty = { ...set, ...S.dirty }; });
-}, 1000);
+  return call('/api/drafts', { f: id, set }).catch(() => { if (S.id === id) S.dirty = { ...set, ...S.dirty }; });
+}
+setInterval(flush, 1000);
+const OLD = 'old:';                                         /* 接记录时两边在同一个地方都有没保存的字：先写的那份，服务器给它换成这个开头的名字 */
+/* 刚接上搬家以前的记录：那里面没保存的字，这一页还不知道，拿过来。这一页已经有字的地方不动 */
+function adopt(d) {
+  let n = 0;
+  for (const [k, e] of Object.entries(stored(d.drafts))) if (e.v && !S.drafts[k] && !(k in S.dirty)) {      /* 这一页刚放弃、还没来得及告诉服务器的，不算 */
+    S.drafts[k] = e.v; n++;
+    try { localStorage['draft:' + S.id] = JSON.stringify({ ...stored(localStorage['draft:' + S.id]), [k]: e }); } catch (x) { /* 存不了就只靠服务器那份 */ }
+  }
+  if (n && Object.keys(S.drafts).some(k => /^(p|add):/.test(k) && !orphan(k))) setEdit(true, true);      /* 有改到一半的正文：和刚打开时一样，把编辑打开 */
+}
 addEventListener('pagehide', () => {
   if (Object.keys(S.dirty).length && S.id) fetch('/api/drafts', { method: 'POST', keepalive: true, headers: { 'X-Mdnote-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ f: S.id, set: S.dirty }) });
 });
@@ -116,7 +128,9 @@ function broken(id, e) {
 }
 function take(d) {
   if (S.ime) { S.wait = d; return; }                       /* 中文输入法正在组字，先不动页面 */
+  const loose = x => !!x && x.notes.some(n => n.kind === 'moved'), linked = loose(S.doc) && !loose(d);
   const old = S.doc ? S.doc.parts : []; S.doc = d; S.held = false;
+  if (linked) adopt(d);
   for (const k of Object.keys(S.drafts)) if (k.startsWith('p:') && !partOf(k.slice(2))) {      /* 上级标题改了名：正在改的那一段只是换了名字，字跟过去 */
     const x = S.drafts[k], m = d.parts.filter(p => p.hash === x.base && !S.drafts['p:' + p.key]), at = d.parts[old.findIndex(p => 'p:' + p.key === k)], to = m.length === 1 ? m[0] : old.length === d.parts.length && m.includes(at) ? at : null;      /* 好几段一模一样：看它排在第几 */
     if (to) { draft('p:' + to.key, x); draft(k, null); }
@@ -145,12 +159,13 @@ async function refresh() {
   try { const j = await call('/api/doc?f=' + S.id); const a = here(); take(j.doc); back(a); }      /* AI 在上面加了东西，正在读的那一行不跑掉 */ catch (e) { if (e.state) broken(S.id, e); else toast(e.msg); }
 }
 const busy = () => S.ime || S.down || !pop.hidden || Date.now() - (S.over || 0) < 4000 || (document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName));
-let off = false;
+let off = false, stale = false;
 setInterval(async () => {
   if (!S.id || !S.doc || document.hidden || (S.go && Date.now() < S.go.end)) return;
   try {
     const j = await call('/api/rev?f=' + S.id);
     if (off) { off = false; notices(); }
+    if (!stale && VERSION && ((j.version || '') !== VERSION || (j.release || '') !== RELEASE)) { stale = true; notices(); }      /* 工具换了版本（更新、退回，或者同一个版本号重装了一次），这一页还是原来的 */
     if (j.rev === S.doc.rev) { if (S.held) { S.held = false; head(); } return; }
     if (S.go && Date.now() < S.go.end) return;
     if (busy()) { if (!S.held) { S.held = true; head(); } } else refresh();
@@ -238,23 +253,33 @@ function moreMenu(at) {
     item('全部收起', () => foldAll(true)), item('全部展开', () => foldAll(false)),
     h('hr'),
     item((d.strict ? '✓ ' : '') + '先同意再改', () => run('/api/mode', { strict: !d.strict }, () => toast(d.strict ? '已关掉：别的程序改了文件，这里会直接显示新内容' : '已打开：别的程序改了文件，会先问你')), d.strict ? 'AI 直接改了文件时，这里仍显示你认可的版本并问你' : '现在：文件被别的程序改了，会直接显示新内容'),
+    VERSION && h('hr'), VERSION && h('div.none.ver', {}, 'MD 批注 ' + VERSION),
   ]);
 }
 function copyForAI() {
-  const t = `请处理这个文件里等回答的批注。先运行：\nmdnote todo "${S.doc.path}"\n用法见 mdnote --help 和 ~/Projects/tools/md-notes/给AI的说明_MD批注.md。不要直接改 MD 正文，修改用 mdnote suggest 提出来，由我决定。`;
+  const t = `请处理这个文件里等回答的批注。先运行：\nmdnote todo "${S.doc.path}"\n用法见 mdnote --help${GUIDE ? ' 和 ' + GUIDE : ''}。不要直接改 MD 正文，修改用 mdnote suggest 提出来，由我决定。`;
   navigator.clipboard.writeText(t).then(() => toast('已复制，贴给 Claude 或 Codex 就行'), () => toast('没能复制，请再点一次'));
 }
 function notices() {
   const d = S.doc, out = [];
   if (off) out.push(h('div.err', {}, h('span', {}, '本机的服务停了。你写的字还在这一页；从 Dock 重新打开「MD 批注」后会自动接上。')));
+  if (stale) out.push(h('div', {}, h('span', {}, '工具换过版本了，这一页还是原来的。刷新以后才用上现在的版本；没保存的字会留着。'), btn('刷新', () => location.reload(), 'main')));
   if (d) {
+    for (const n of d.notes) if (n.kind === 'moved') {      /* 文件搬过家或改过名：本机以前的记录还在旧路径名下，先问，不悄悄从头开始 */
+      const unsure = n.from.length > 0 && n.from.every(x => x.unsure), one = n.from.length === 1 && !unsure && n.from[0], short = p => p.replace(/^\/Users\/[^/]+/, '~'), names = n.from.map(x => short(x.path)).join('、');
+      const say = one ? `它看起来是从「${short(one.path)}」搬过来或改了名的。`
+        : unsure ? `以前用过一个同名的文件「${names}」，现在那里找不到了；可是内容差得多，工具拿不准是不是同一份。是同一份的话，让 AI 运行 mdnote moved --changed 旧路径 新路径 接上。`      /* 拿不准的只提醒，不给按钮 */
+        : '如果它是搬过来或改过名的，让 AI 运行 mdnote moved 旧路径 新路径 接上' + (n.from.length ? '；旧路径可能是：' + names : '') + '。';
+      out.push(h('div', {}, h('span', {}, '本机没有这份文件以前的记录（认可的版本、旧版本、草稿）。' + say + '决定之前可以看和批注，先不能改正文。'),
+        one && btn('接上原来的记录', async () => { await flush(); run('/api/moved', { from: one.id }, () => toast('接上了，以前的记录都在')); }, 'main'), btn('就从现在这一版开始', () => run('/api/fresh', {}))));
+    }
     if (d.danger) out.push(h('div.err', {}, h('span', {}, '这个文件突然少了很多内容。下面显示的是你上次认可的版本，先决定要不要恢复。'), btn('恢复整个文件', () => run('/api/restore', {}), 'main'), btn('就用现在的', () => run('/api/mode', { strict: true, rev: d.rev }))));
     else if (d.pending.length) out.push(h('div', {}, h('span', {}, `有 ${d.pending.length} 处在工具外被直接改过，页面显示的还是你认可的版本。`), btn('逐个看', next), d.pending.some(p => p.kind === 'changed') && btn('改动全部保留', () => run('/api/pending', { keep: true, seen: Object.fromEntries(d.pending.map(p => [p.key, p.v])) }))));
     for (const n of d.notes) if (n.kind === 'lost') out.push(h('div', {}, h('span', {}, `批注文件里少了 ${n.n} 条以前的批注，本机还有一份。`), btn('补回来', () => run('/api/restore-log', {}))));
-    for (const k of Object.keys(S.drafts).filter(orphan)) {
+    for (const k of Object.keys(S.drafts).filter(k => orphan(k) || k.startsWith(OLD))) {
       const x = S.drafts[k], t = [x.title, x.text].filter(s => (s || '').trim()).join('\n\n');
       if (!t.trim() || x.text === x.raw) { draft(k, null); continue; }      /* 一个字都没改过 */
-      out.push(h('div', {}, h('span', {}, `你在「${homeOf(k).split('/').at(-1) || '开头'}」里写的字还没保存，现在找不到那一段了（可能删了，也可能改了名）：`, h('small', {}, t.replace(/\s+/g, ' ').slice(0, 90))), btn('复制', () => copy(t)), btn('丢掉', () => { const old = S.drafts[k]; draft(k, null); notices(); toast('已丢掉', '找回来', () => restore(k, old)); }, 'bare')));
+      out.push(h('div', {}, h('span', {}, k.startsWith(OLD) ? '搬家以前，你在这份文件里有一处字没保存；接上记录以前，你在同一个地方又写了别的。后写的还在原处，先写的是这一份：' : `你在「${homeOf(k).split('/').at(-1) || '开头'}」里写的字还没保存，现在找不到那一段了（可能删了，也可能改了名）：`, h('small', {}, t.replace(/\s+/g, ' ').slice(0, 90))), btn('复制', () => copy(t)), btn('丢掉', () => { const old = S.drafts[k]; draft(k, null); notices(); toast('已丢掉', '找回来', () => restore(k, old)); }, 'bare')));
     }
     if (d.refused.length && !sessionStorage['rf' + d.refused.at(-1).id]) out.push(h('div', {}, h('span', {}, d.refused.slice(-3).map(r => `${WHO[r.by] || r.by} 想加的「${r.title}」没能放进来：${r.why}`).join('；')), btn('复制内容', () => copy(d.refused.slice(-3).map(r => [r.title, r.text].filter(Boolean).join('\n\n')).join('\n\n'))), btn('知道了', () => { sessionStorage['rf' + d.refused.at(-1).id] = 1; notices(); }, 'bare')));
     if (d.problems.length) out.push(h('div', {}, h('span', {}, d.problems.slice(0, 3).join('；') + (d.problems.length > 3 ? `；还有 ${d.problems.length - 3} 条` : ''))));

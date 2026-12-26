@@ -8,7 +8,7 @@ final class T: NSObject, WKNavigationDelegate {
         let c = WKWebViewConfiguration(); c.websiteDataStore = .nonPersistent()
         c.userContentController.addUserScript(WKUserScript(source: "window.__e=[];addEventListener('error',e=>__e.push(e.message+' '+e.lineno));addEventListener('unhandledrejection',e=>__e.push(String(e.reason&&e.reason.msg||e.reason)));", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         v = WKWebView(frame: NSRect(x: 0, y: 0, width: 1240, height: 900), configuration: c); super.init()
-        w.contentView = v; w.orderFrontRegardless(); v.navigationDelegate = self
+        w.contentView = v; w.alphaValue = 0.01; w.ignoresMouseEvents = true; w.orderFrontRegardless(); v.navigationDelegate = self   // 测试窗口看不见、点不到、不抢最前面
     }
     func js(_ s: String) async -> Any? { do { return try await v.callAsyncJavaScript("return await (async()=>{\(s)})()", contentWorld: .page) } catch { print("JS 出错", error, s.prefix(160)); bad += 1; return nil } }
     func nap(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }

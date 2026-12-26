@@ -1,4 +1,4 @@
-#!/opt/homebrew/bin/python3
+#!/usr/bin/env python3
 """mdnote：MD 批注。
 
 给用户：  mdnote open [文件.md]        打开网页
@@ -20,7 +20,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+if sys.version_info < (3, 9):
+    sys.exit("mdnote：需要 Python 3.9 或更新的版本，现在这个是 " + sys.version.split()[0])
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # 认真实路径：装好的命令是个链接，正在运行的服务一直用它启动时的那一份
 import mdnote_core as core  # noqa: E402
 import mdnote_ops as ops  # noqa: E402
 from mdnote_core import AGENTS, LABELS, Doc, NoteError  # noqa: E402
@@ -100,7 +102,7 @@ def cmd_serve(a) -> int:
 
 
 def cmd_status(a) -> int:
-    """工作台用：只读，不启动服务。"""
+    """给「本机工具首页」一类的程序用（见 manifest.toml）：只读，不启动服务。"""
     items, waiting = [], 0
     for i, f in sorted(core.known().items(), key=lambda x: x[1]["opened"], reverse=True)[:12]:
         p = Path(f["path"])
@@ -205,6 +207,12 @@ def cmd_todo(a) -> int:
         print(f"注意：{p['key']} 在工具外被直接改过，等用户决定。请不要直接改 MD 文件。")
     for p in st["problems"]:
         print("注意：" + p)
+    for n in st["notes"]:
+        if n["kind"] == "moved":
+            print("注意：本机没有这份文件以前的记录（认可的版本、旧版本）。它如果是搬过来或改过名的，运行 mdnote moved 旧路径 新路径 把记录接过来；"
+                  "不是的话，请用户在网页最上面点「就从现在这一版开始」。"
+                  + "".join(f"\n  可能是从这里来的（文件名一样，内容对不上，工具拿不准）：{x['path']}。用户确认是它，才运行 mdnote moved --changed 旧路径 新路径" if x.get("unsure")
+                            else f"\n  看起来是从这里来的：{x['path']}" for x in n["from"]))
     return 0
 
 
@@ -296,8 +304,20 @@ def cmd_check(a) -> int:
     return 1 if out else 0
 
 
+def cmd_moved(a) -> int:
+    r = ops.moved(a.old, a.new, a.aside, a.changed)
+    if r["thin"]:
+        print(f"接过来了：原来 {r['from']} 名下只有没保存的草稿和贴过的图，已经并到 {r['to']} 名下。那里没有认可的版本，也没有旧版本。什么都没有删。")
+    else:
+        print(f"接上了：{r['to']} 现在用的是原来 {r['from']} 的记录（{'有认可的版本，' if r['accepted'] else ''}旧版本 {r['versions']} 份）。什么都没有删。")
+    for n in r["notes"]:
+        print("注意：" + n)
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="mdnote", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=core.VERSION, help="版本号")
     s = p.add_subparsers(dest="cmd", required=True, metavar="命令")
 
     def cmd(name, f, help_, file=True, by=False):
@@ -314,7 +334,7 @@ def main(argv=None) -> int:
     cmd("stop", cmd_stop, "停止服务", file=False)
     q = cmd("serve", cmd_serve, "在前台运行服务", file=False)
     q.add_argument("--port", type=int, default=int(os.environ.get("MDNOTE_PORT") or core.DEFAULT_PORT))
-    cmd("status", cmd_status, "有几条等用户看（工作台用）", file=False).add_argument("--json", action="store_true")
+    cmd("status", cmd_status, "有几条等用户看（只读，不启动服务）", file=False).add_argument("--json", action="store_true")
     cmd("todo", cmd_todo, "列出等回答的批注和被退回的建议")
     q = cmd("show", cmd_show, "看有哪些段；带上段名就看这一段的正文和批注")
     q.add_argument("unit", nargs="?")
@@ -344,6 +364,11 @@ def main(argv=None) -> int:
     q.add_argument("--row", help="公式表里的一行：写这一行里独有的几个字")
     q.add_argument("--why", required=True)
     cmd("check", cmd_check, "检查格式")
+    q = cmd("moved", cmd_moved, "文件搬走或改名以后，把本机以前的记录（认可的版本、旧版本、草稿）接到新位置；什么都不删", file=False)
+    q.add_argument("old", metavar="旧路径", help="原来的 .md 文件在哪里（现在已经不在那里了）")
+    q.add_argument("new", metavar="新路径", help="现在的 .md 文件")
+    q.add_argument("--aside", action="store_true", help="新位置已经有自己的记录时，把它改名留在旁边（不删），再接上旧的")
+    q.add_argument("--changed", action="store_true", help="新文件搬完以后又改了很多、内容和旧记录对不上时，照样接上；不一样的地方，页面会一处一处问用户")
     a = p.parse_args(argv)
     ops.KEEP = a.cmd == "serve"
     try:
