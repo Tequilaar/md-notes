@@ -845,7 +845,24 @@ final class TestHook {
             downs = 0; undos = 0
             if how == "key" { key(t, "z", 6) } else { act(t, "编辑", "撤销") }
             let undone = await until(3) { await text(t, "return document.activeElement.value") == "" }
-            need(names[i], inside && typed && undone, "光标进了搜索框=\(inside) 字打进去了=\(typed) 值=\(await text(t, "return document.activeElement.value")) 收到按下 \(downs) 次 撤销 \(undos) 次 还在最前面=\(front(t)) \(undoState(t))")
+            var more = ""
+            if how == "key" && !undone {                              // 没撤销成：再试几样，好看出卡在哪一步
+                let u = item("编辑", "撤销")
+                let who = u.flatMap { i in i.action.flatMap { NSApp.target(forAction: $0, to: nil, from: i) } }.map { "\(type(of: $0))" } ?? "没有"
+                more = " ｜撤销会交给=\(who) 当前窗口是这一页=\(NSApp.keyWindow === t.window) 正在用的视图=\(t.window.firstResponder.map { "\(type(of: $0))" } ?? "没有")"
+                downs = 0; undos = 0
+                key(t, "z", 6)
+                let again = await until(2) { await text(t, "return document.activeElement.value") == "" }
+                more += " ｜再按一次：撤销了=\(again) 收到按下 \(downs) 次 撤销 \(undos) 次"
+                if !again, let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: t.window.windowNumber,
+                                                    context: nil, characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: code("z", 6)) {
+                    undos = 0
+                    let took = NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false
+                    let did = await until(2) { await text(t, "return document.activeElement.value") == "" }
+                    more += " ｜按键直接交给菜单：菜单认了=\(took) 撤销了=\(did) 撤销 \(undos) 次"
+                }
+            }
+            need(names[i], inside && typed && undone, "光标进了搜索框=\(inside) 字打进去了=\(typed) 值=\(await text(t, "return document.activeElement.value")) 收到按下 \(downs) 次 撤销 \(undos) 次 还在最前面=\(front(t)) \(undoState(t))\(more)")
         }
         await clear(t)
         if still(9) {
