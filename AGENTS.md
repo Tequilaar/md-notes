@@ -45,7 +45,7 @@
 ## 怎么测
 
 ```bash
-tests/run.sh                 # 全部：底层、服务、约定、安装演练、渲染、无头 Chrome 十三组。同时跑，约一分钟
+tests/run.sh                 # 全部：底层、服务、约定、安装演练、渲染、无头 Chrome 十六组。同时跑，一分多钟
 NO_BROWSER=1 tests/run.sh    # 没有 Chrome 时：只跑不用浏览器的
 tests/webkit.sh              # Safari 的引擎。动了页面就要跑
 tests/app.sh                 # 应用窗口。动了 app/ 或 mdnote open 就要跑。不到一分钟

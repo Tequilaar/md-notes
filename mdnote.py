@@ -357,6 +357,27 @@ def cmd_label(a) -> int:
     return 0
 
 
+def cmd_labels(a) -> int:
+    st = ops.load(Doc(a.file))
+    if not ops.sheet(st["parts"]):
+        raise NoteError("这个文件里没有带编号、写了标签的条目，没有标签可数")
+    c = ops.label_counts(st["parts"])
+    if a.json:
+        print(json.dumps({"total": sum(c["items"].values()), **c}, ensure_ascii=False))
+        return 0
+    say = lambda n: "，".join(f"{l} {n[l]}" for l in LABELS)      # noqa: E731
+    print(f"条目一共 {sum(c['items'].values())} 条：{say(c['items'])}")
+    if sum(c["rows"].values()):
+        print(f"表格里能单独带标签的行一共 {sum(c['rows'].values())} 行：{say(c['rows'])}。其中自己写了标签的 {sum(c['rows_own'].values())} 行，别的跟着条目")
+    if c["shown"] != c["items"]:
+        print(f"按标签看时显示的条数：{say(c['shown'])}。条目里有一行是这个标签，整条就显示")
+    if c["groups"]:
+        print("\n每个模块和题型里的条目：")
+    for g in c["groups"]:
+        print(f"{'  ' * g['depth']}{g['title']}：{say(g['items'])}")
+    return 0
+
+
 def cmd_check(a) -> int:
     out = ops.check(Doc(a.file))
     print("\n".join(out) if out else "没有发现格式问题")
@@ -440,6 +461,7 @@ def main(argv=None) -> int:
     q.add_argument("value", choices=LABELS)
     q.add_argument("--row", help="公式表里的一行：写这一行里独有的几个字")
     q.add_argument("--why", required=True)
+    cmd("labels", cmd_labels, "数一数：每个标签有几条、几行，每个模块和题型里各有几条（只读）").add_argument("--json", action="store_true", help="用 JSON 说，连每一行算哪个标签一起")
     cmd("check", cmd_check, "检查格式")
     q = cmd("moved", cmd_moved, "文件搬走或改名以后，把本机以前的记录（认可的版本、旧版本、草稿）接到新位置；什么都不删", file=False)
     q.add_argument("old", metavar="旧路径", help="原来的 .md 文件在哪里（现在已经不在那里了）")
