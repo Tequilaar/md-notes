@@ -184,6 +184,26 @@ class Samples(Base):
         self.assertNotRegex(deep, r'<a class="t\d" href="#sec-\d+">(<b>[^<]*</b>)?<span><span>(知识点|量词的否定)', "目录只列模块和题型")
         self.assertIn("解答收着，点标题展开", deep)
 
+    def test_control_characters_in_headings(self):
+        """从 PDF 粘来的标题里会夹着看不见的控制字符，U+0001、U+0002 正好是排版时放的记号：架子、收着的解答、标记都要照旧。"""
+        p = self.dir / "ctrl.md"
+        text = "# S\n\n## L · 甲\n\n### L-01 一\n标签：必抄\n\n正文\n\n#### L-01e1 例\n\n问\n\n##### 解答 A\x02B\n\n藏着的话\n\n## 第\x01二\x02节\n\n要标的字\n"
+        p.write_text(text, encoding="utf-8")
+        d = core.Doc(p)
+        part = next(x for x in ops.load(d)["parts"] if "要标的字" in x["raw"])
+        at = part["raw"].index("要标")
+        ops.comment(d, "user", part["key"], "", at, at + 2, mark=True)
+        page = ex.build(d, {"marks": True}, WHEN)["html"]
+        t = Tree(page, "藏着的话")
+        self.assertEqual((t.bad, t.stack), ([], []))
+        self.assertTrue(any(x.startswith("details") for x in t.where["藏着的话"]), t.where)
+        self.assertEqual(marked(page), ["要标"])
+        q = Probe(page)
+        self.assertLessEqual({h[1:] for h in q.of("href")}, q.ids, "目录里的每一条都点得到")
+        self.assertNotIn('">', "".join(q.text))
+        p.write_text(text.replace("\x01", "").replace("\x02", ""), encoding="utf-8")
+        self.assertEqual(body(ex.build(d, {}, WHEN)["html"]).replace("ctrl", ""), body(re.sub(r"</?mark[^>]*>", "", page)).replace("带着我做的标记，不含批注", "不含批注").replace("ctrl", ""))
+
     def test_plain_document(self):
         page = self.page("plain.md")
         self.assertRegex(page, r'<a href="#sec-\d+"><span>第二节</span></a>')
@@ -227,6 +247,22 @@ class Samples(Base):
         self.assertEqual(r["notes"], ["有 1 张图没有画出来，文件里放的是它的代码"])
         with mock.patch.object(tikz, "svg", side_effect=OSError(30, "Read-only file system")):      # 沙盒里缓存写不了：也只是这张图没画出来
             self.assertIn("图存不下来：Read-only file system", ex.build(self.doc("fig.md"), {}, WHEN)["html"])
+
+    @unittest.skipUnless(HAS_TEX and os.path.exists("/usr/bin/sandbox-exec"), "没有 XeLaTeX")
+    def test_a_figure_cannot_read_temporary_files(self):
+        """图里的 LaTeX 读不到用户的临时文件夹和系统日志；它自己的那个临时文件夹里的照样读得到，中文也照样画。"""
+        read = lambda p: "\\newread\\f\\openin\\f=%s \\ifeof\\f\\errmessage{NOFILE}\\else\\errmessage{READABLE}\\fi" % p
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", dir=os.path.realpath(tempfile.gettempdir())) as f:
+            f.write("mdnotesecret\n")
+            f.flush()
+            self.assertTrue(f.name.startswith(("/private/var/folders/", "/private/tmp/")), f.name)
+            with self.assertRaises(NoteError) as e:
+                tikz.svg(read(f.name))
+        self.assertTrue(str(e.exception).startswith("LaTeX 报错：NOFILE"), e.exception)
+        with self.assertRaises(NoteError) as e:
+            tikz.svg(read("p.tex"))
+        self.assertTrue(str(e.exception).startswith("LaTeX 报错：READABLE"), e.exception)
+        self.assertTrue((core.data_dir() / "tikz" / tikz.svg("\\node {中文 \\textsf{黑体} $\\forall x$};")).exists())
 
     def test_images_are_inside_the_file(self):
         p = self.dir / "img.md"
@@ -301,6 +337,38 @@ class Samples(Base):
         self.assertIn('<span class="ext">图片没有放进来：big.png（超过 25 MB）</span>', r["html"])
         self.assertEqual(len(Probe(r["html"]).of("src")), 1)
         self.assertLess(len(r["html"]), 300_000)
+
+    def test_a_picture_name_the_system_refuses(self):
+        """名字里有 %00：只是这一张没放进来，别的照常导出。"""
+        (self.dir / "nul.md").write_text('# 图\n\n![甲](a%00b.png) <img src="c%00.png"> ![小图](ok.png)\n', encoding="utf-8")
+        r = ex.build(self.doc("nul.md"), {}, WHEN)
+        self.assertEqual(len(Probe(r["html"]).of("src")), 1)
+        self.assertIn('<span class="ext">图片没有放进来：ab.png（名字里有不能用的字）</span>', r["html"])
+        self.assertEqual(r["notes"], ["有 2 张图片没有放进来，文件里写着是哪一张"])
+
+    def test_a_picture_in_a_heading(self):
+        """标题里的图片目录里也有；没放进来的只报一次。"""
+        (self.dir / "head.md").write_text("# 图\n\n## 一 ![小图](ok.png)\n\n字\n\n## 二 ![没有](nope.png)\n\n字\n", encoding="utf-8")
+        r = ex.build(self.doc("head.md"), {}, WHEN)
+        self.assertEqual(len(Probe(r["html"]).of("src")), 2)
+        self.assertEqual(r["notes"], ["有 1 张图片没有放进来，文件里写着是哪一张"])
+
+    def test_total_size_has_a_limit(self):
+        """同一张图片写很多次，每次都占地方：加起来太大就整个停下，不写文件。"""
+        (self.dir / "many.md").write_text("# 图\n\n" + "![小图](ok.png)\n" * 50, encoding="utf-8")
+        one = len(ex.image(self.dir, "ok.png")[0])
+        out = self.root / "many.html"
+        with mock.patch.object(ex, "TOTAL_MAX", one * 50 - 1):
+            with self.assertRaises(NoteError) as e:
+                ex.export(self.doc("many.md"), {}, str(out), when=WHEN)
+        self.assertIn("所以没有导出", str(e.exception))
+        self.assertFalse(out.exists())
+        with mock.patch.object(ex, "TOTAL_MAX", one * 50):
+            self.assertEqual(len(Probe(self.page("many.md")).of("src")), 50)
+        (self.dir / "figs.md").write_text("# 图\n\n" + "```tikz\n\\node {a};\n```\n\n" * 3, encoding="utf-8")
+        with mock.patch.object(ex, "draw", return_value=("svg", '<svg><path d="M0 0L1 1"/></svg>')), mock.patch.object(ex, "TOTAL_MAX", 300):
+            with self.assertRaises(NoteError):                 # LaTeX 画的图也算
+                self.page("figs.md")
 
     @unittest.skipUnless(os.access("/usr/bin/sips", os.X_OK), "这台机器没有 sips")
     def test_heic_becomes_jpeg(self):
@@ -716,6 +784,75 @@ class Hostile(Base):
         self.assertFalse(ex.css_ok("@import 'a.css';"))
         self.assertFalse(ex.css_ok("a{b:url(c.png)}"))
         self.assertTrue(ex.css_ok("a{fill:url(#g);stroke:#000}"))
+        self.assertTrue(ex.css_ok("/* it's */ text{font-family:\"Songti SC\",'Arial'} a::before{content:'x: y'}"))
+        for x in ('image-set("https://evil.example/a.png" 1x)', "-webkit-image-set('a.png' 1x)", 'image("a.png")', "src('a.png')", 'cross-fade("a.png", "b.png")', 'new-one("https://evil.example/a")', "new-one('//evil.example/a')", 'new-one("data:text/html,x")'):
+            self.assertFalse(ex.css_ok("a{background:" + x + "}"), x)
+
+    def test_svg_style_that_names_an_address_without_url(self):
+        (self.dir / "set.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><style>svg{background-image:image-set("https://evil.example/x.png" 1x)}</style><rect width="4" height="4"/></svg>', encoding="utf-8")
+        (self.dir / "set.md").write_text("# 图\n\n![甲](set.svg)\n", encoding="utf-8")
+        r = ex.build(self.doc("set.md"), {}, WHEN)
+        svg = base64.b64decode(Probe(r["html"]).of("src")[0].split(",")[1]).decode("utf-8")
+        self.assertIn("<rect", svg)
+        self.assertNotIn("evil", svg)
+        self.assertIn("set.svg", r["notes"][0])
+
+    def test_svg_style_the_last_check_refuses(self):
+        """写文件之前的检查不认的样式，只去掉这一块样式，不能让整个导出停下。"""
+        for i, css in enumerate(('.a{font-family:"Arial"\n//c\n}', ".a{font-family:'Arial'\x01//c\n}", "@im\x01port 'a.css';", ".a{behavior:x}", ".a{-moz-binding:x}")):
+            with self.subTest(css):
+                self.assertFalse(ex.css_ok(css))
+                (self.dir / f"last{i}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><style>' + css + '</style><rect width="4" height="4"/></svg>', encoding="utf-8")
+                (self.dir / "last.md").write_text(f"# 图\n\n![甲](last{i}.svg)\n", encoding="utf-8")
+                r = ex.build(self.doc("last.md"), {}, WHEN)
+                svg = base64.b64decode(Probe(r["html"]).of("src")[0].split(",")[1]).decode("utf-8")
+                self.assertIn("<rect", svg)
+                self.assertNotIn("<style", svg)
+                self.assertIn(f"last{i}.svg", r["notes"][0])
+
+    def test_svg_with_one_very_long_value(self):
+        """一个属性值就有 1 MB：中途看不了时间，所以检查它本身要快。"""
+        t0 = time.monotonic()
+        for x in ("a" * 1_000_000, "M0" + " " * 1_000_000 + "0", "a " * 500_000 + "(", "scale(1) " * 110_000):
+            ex.svg_value(x, "")
+        (self.dir / "long.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><path d="' + "a" * 1_000_000 + '"/></svg>', encoding="utf-8")
+        (self.dir / "long.md").write_text("# 图\n\n![甲](long.svg)\n", encoding="utf-8")
+        ex.build(self.doc("long.md"), {}, WHEN)
+        self.assertLess(time.monotonic() - t0, 20)
+        for x in ("M0 0L1 1", "rotate(3) translate (1,2)", "RGB(1,2,3)", "url(#g)", ""):
+            self.assertEqual(ex.svg_value(x, ""), x)
+        for x in ("evil(1)", "scale(1) evil \n(2)", "(1)", "x" * 60 + "scale(1)", "a-scale(1)", "url(a.png)"):
+            self.assertIsNone(ex.svg_value(x, ""), x)
+
+    def test_svg_that_never_finishes_is_given_up(self):
+        """坏的 SVG 能让解析器算上几个小时：到时间就停，只是这一张没放进来。一次导出里所有 SVG 合起来算。"""
+        (self.dir / "deep.svg").write_text("<svg>" + "<g>" * 60000 + "</x>" * 60000, encoding="utf-8")
+        (self.dir / "open.svg").write_text("<svg>" + "<a " * 100000, encoding="utf-8")      # Python 3.9 的解析器在这一种上特别慢
+        (self.dir / "fine.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>', encoding="utf-8")
+        (self.dir / "slow.md").write_text("# 图\n\n![好](fine.svg) ![甲](deep.svg) ![乙](open.svg)\n", encoding="utf-8")
+        with mock.patch.object(ex, "SVG_SECONDS", 1):
+            t0 = time.monotonic()
+            r = ex.build(self.doc("slow.md"), {}, WHEN)
+        self.assertLess(time.monotonic() - t0, 60)
+        self.assertIn("图片没有放进来：deep.svg（检查这张 SVG 花的时间太长，已停下）", r["html"])
+        self.assertIn("图片没有放进来：open.svg（", r["html"])
+        self.assertEqual(len(Probe(r["html"]).of("src")), 1)
+
+    def test_svg_time_counts_however_the_name_is_written(self):
+        """同一张坏 SVG 换几种写法引用（后面带 /.）：还是合起来算时间，不能一种写法算一次。"""
+        (self.dir / "deep.svg").write_text("<svg>" + "<g>" * 60000 + "</x>" * 60000, encoding="utf-8")
+        names = ["deep.svg/.", "./deep.svg/.", ".//deep.svg/.", "./././deep.svg/.", "deep.svg/./."]
+        (self.dir / "many.md").write_text("# 图\n\n" + " ".join(f"![甲]({n})" for n in names) + "\n", encoding="utf-8")
+        with mock.patch.object(ex, "SVG_SECONDS", 2):
+            t0 = time.monotonic()
+            r = ex.build(self.doc("many.md"), {}, WHEN)
+        self.assertLess(time.monotonic() - t0, 2 * len(names) * 0.8)      # 每种写法各算一次的话，至少要 2 秒乘以五
+        self.assertEqual(len(Probe(r["html"]).of("src")), 0)
+
+    def test_svg_the_parser_itself_chokes_on(self):
+        (self.dir / "odd.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><![foo[x]]><rect width="4" height="4"/></svg>', encoding="utf-8")
+        (self.dir / "odd.md").write_text("# 图\n\n![甲](odd.svg)\n", encoding="utf-8")
+        self.check(ex.build(self.doc("odd.md"), {}, WHEN)["html"])      # 放没放进来看 Python 的版本，但不能整个导出失败
 
     def test_audit_is_not_blind(self):
         """写文件之前的那一遍检查：故意放进去的问题，每一种都要查得出来。"""
@@ -725,7 +862,10 @@ class Hostile(Base):
                     '<a href="file:///etc/passwd">a</a>', '<p style="background:url(https://evil.example/a)">a</p>', '<link rel="stylesheet" href="https://evil.example/a.css">',
                     '<iframe src="about:blank"></iframe>', '<base href="https://evil.example/">', '<form action="https://evil.example/"><input></form>', '<meta http-equiv="refresh" content="0;url=https://evil.example/">',
                     '<svg><use xlink:href="https://evil.example/a.svg#b"></use></svg>', '<svg><image href="https://evil.example/a.png"></image></svg>', '<object data="a.swf"></object>',
-                    '<img src="data:image/svg+xml;base64,' + base64.b64encode(b'<svg onload="x()"></svg>').decode() + '">', "<style>p{}</style>", '<video src="a.mp4"></video>'):
+                    '<img src="data:image/svg+xml;base64,' + base64.b64encode(b'<svg onload="x()"></svg>').decode() + '">', "<style>p{}</style>", '<video src="a.mp4"></video>',
+                    '<p style="background:image-set(&quot;https://evil.example/a.png&quot; 1x)">a</p>', '<p style="background:-webkit-image-set(\'a.png\' 1x)">a</p>',
+                    '<img src="data:image/svg+xml;base64,' + base64.b64encode(b'<svg><style>a{b:image-set(&quot;https://evil.example/a.png&quot; 1x)}</style></svg>').decode() + '">',
+                    '<img src="data:image/svg+xml;base64,' + base64.b64encode(b'<svg><style>a{b:new-one(&quot;//evil.example/a.png&quot;)}</style></svg>').decode() + '">'):
             with self.subTest(bad):
                 self.assertTrue(ex.audit(good.replace("</article>", bad + "</article>")), bad)
         self.assertTrue(ex.audit(good.replace("</style>", "@import url(https://evil.example/a.css);</style>")))

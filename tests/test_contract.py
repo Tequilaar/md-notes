@@ -223,6 +223,15 @@ class Changelog(unittest.TestCase):
             for line in ("格式和命令：", "能不能直接退回："):
                 self.assertEqual(body.count(line), 1, f"{v} 少了固定的一行「{line}」")
 
+    def test_every_new_server_address_is_listed(self):
+        """1.2 以后多出来的服务地址，更新记录里都要写到。"""
+        in_1_2 = {"/api/" + n for n in ("add ask attempt comment decide delete doc drafts edit files forget image label mode open pending ping place "
+                                        "reanchor remove reply restore restore-log rev reveal save state tikz undo unremove").split()}
+        now = set(re.findall(r"""["'](/api/[a-z_/-]+)["']""", read("mdnote_server.py")))
+        self.assertIn("/api/ping", now)
+        log = read("CHANGELOG.md")
+        self.assertEqual([a for a in sorted(now - in_1_2) if not re.search(re.escape(a) + r"(?![a-z_/-])", log)], [])
+
 
 class OldReader(unittest.TestCase):
     """现在的代码写下的东西，1.2 版照样读得了：退回上一版要是安全的。"""
@@ -351,6 +360,11 @@ class Hygiene(unittest.TestCase):
             for pat, what in ((r"/Users/(?!\[)[A-Za-z0-9._-]+", "个人文件夹的路径"), (r"~/Projects/", "私人的目录布局"), (r"[A-Za-z0-9._+-]+@(?!example\.(?:com|org|net)\b)[A-Za-z0-9-]+\.[A-Za-z]{2,}", "邮箱")):      # example.com 一类是专门留给举例用的
                 for m in re.finditer(pat, text):
                     bad.append(f"{n}：{what}「{m[0]}」")
+        self.assertEqual(bad, [])
+
+    def test_numbered_example_folder_is_the_made_up_one(self):
+        """说明里举例用的带编号的文件夹名，只用编出来的这一个，不拿真的文件夹名来举例。"""
+        bad = [f"{n}：{m}" for n in tracked() if n.endswith(".md") for m in re.findall(r"\d+_[\u4e00-\u9fff]+", read(n)) if m != "07_课程笔记"]
         self.assertEqual(bad, [])
 
     def test_no_web_addresses_except_the_expected_ones(self):

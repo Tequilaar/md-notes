@@ -164,8 +164,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.host_ok():
             return self.refuse("Host 不对")
         u = urllib.parse.urlsplit(self.path)
-        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-        self.run(lambda: self.get(urllib.parse.unquote(u.path), q))
+        path, q = urllib.parse.unquote(u.path), {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        # /api/doc 会把排队的新条目写进正文，所以别的网站发来的不答。命令行、应用和旧一点的 Safari 不带这两个头，照常；从别处点链接打开页面也照常
+        if path.startswith("/api/") and path != "/api/ping" and (not self.origin_ok() or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+            return self.refuse("这是从别的网站发来的，不回答")
+        self.run(lambda: self.get(path, q))
 
     def get(self, path: str, q: dict) -> None:
         if path in ("/", "/index.html"):
@@ -207,6 +210,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raw = "" if mine else d.read() + "".join(str(e.get("text", "")) + str(e.get("new", "")) for e in d.events()[0])
         if not rel or not mine and (rel not in raw and urllib.parse.quote(rel) not in raw and rel not in urllib.parse.unquote(raw)):
             raise NoteError("这张图片没有被引用", 404)
+        if "\0" in rel:                                        # 系统不认这样的路径
+            raise NoteError("没有这个文件", 404)
         p = Path(os.path.realpath(d.path.parent / rel.removeprefix("file://")))
         if p.suffix.lower() not in CTYPES or p.suffix.lower() in (".html", ".css", ".js", ".woff2"):
             raise NoteError("不是支持的图片格式", 415)
@@ -226,8 +231,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def post(self, path: str, q: dict) -> None:
         if path == "/api/image":
-            d = doc(q.get("f"))
-            return self.send_json(200, {"ok": True, "path": ops.save_image(d, self.body(IMG_MAX))})
+            data = self.body(IMG_MAX)                          # 先把请求体读完：没读就回答，剩下的会被当成这条连接上的下一个请求
+            return self.send_json(200, {"ok": True, "path": ops.save_image(doc(q.get("f")), data)})
         try:
             b = json.loads(self.body(core.MAX_MD * 2) or b"{}")
             assert isinstance(b, dict)

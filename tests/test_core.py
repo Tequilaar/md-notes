@@ -139,7 +139,7 @@ class Split(Base):
         self.assertEqual(mirror.read_bytes(), before)
 
     def test_course_default_and_explicit_override(self):
-        for folder in ("07_课程笔记", "12 学习笔记", "课程笔记"):
+        for folder in ("07_课程笔记", "12 学习笔记", "个人学习笔记"):
             p = self.dir/folder/"lecture.md"
             p.parent.mkdir()
             p.write_text("## A\noriginal\n")
@@ -279,6 +279,74 @@ class Log(Base):
         finally:
             os.chmod(self.d.log, 0o644)
 
+    def test_wrong_shape_is_a_bad_line(self):
+        """格式是 JSON、可是缺了东西或者类型不对的一行：和坏行一样留着并报告，别的批注照样看得到。"""
+        good = ops.comment(self.d, "user", "L-03", "好的一条")["id"]
+        at = {"at": "2026-01-01T00:00:00.000Z", "by": "user"}
+        wrong = [{"id": "a1", "t": "comment"},                                          # 没有 by 和 at
+                 {"id": "a2", "t": "comment", **at, "unit": ["L-03"], "text": "x"},
+                 {"id": "a3", "t": "comment", **at, "unit": "L-03", "anchor": "zzz", "text": "x"},
+                 {"id": "a4", "t": "comment", **at, "unit": "L-03", "anchor": {"pre": "x"}, "text": "x"},
+                 {"id": "a5", "t": "comment", **at, "unit": "L-03", "anchor": {"quote": "结束", "pre": None}, "text": "x"},
+                 {"id": "a6", "t": "comment", **at, "unit": "L-03", "text": 5},
+                 {"id": "a7", "t": "suggest", **at, "unit": "L-03", "kind": "replace", "why": "没有原文"},
+                 {"id": "a8", "t": "suggest", **at, "unit": "L-03", "old": "结束", "new": "完", "base": []},
+                 {"id": "a9", "t": "tag", **at, "to": [good], "tag": "找不到", "on": True},
+                 {"id": "b1", "t": "add", **at, "kind": "item", "unit": "L", "title": "没有内容"},
+                 {"id": "b2", "t": "reply", **at, "to": {}, "text": "x"},
+                 {"id": "b3", "t": "decide", **at, "to": good, "ok": True, "step": [1]},
+                 {"id": "b4", "t": "anchor", **at, "to": good, "unit": 3}]
+        head = self.d.log.read_bytes()
+        n = head.count(b"\n")
+        for k, e in enumerate(wrong):
+            with self.subTest(e):
+                raw = head + json.dumps(e, ensure_ascii=False).encode() + b"\n"
+                self.d.log.write_bytes(raw)
+                v = self.v()
+                self.assertEqual([c["id"] for c in v["comments"]], [good])
+                self.assertEqual(sum(f"第 {n + 1} 行读不出来" in p for p in v["problems"]), 1)
+                self.assertTrue(any(f"第 {n + 1} 行读不出来" in p for p in ops.check(self.d)))
+                self.assertEqual(self.d.log.read_bytes(), raw, "不改写批注文件")
+        self.d.log.write_bytes(head + b'{"id":"z1","t":"later","to":[1],"by":5}\n' + b"[" * 100000 + b"\n")      # 不认识的种类照样放行；套得太深的算坏行
+        self.assertEqual(sum("读不出来" in p for p in self.v()["problems"]), 1)
+        self.assertIn("z1", [e["id"] for e in self.d.events()[0]])
+
+    def test_bad_line_in_the_second_copy_is_not_a_loss(self):
+        ops.comment(self.d, "user", "L-03", "一")
+        self.v()
+        with open(self.d.home / core.MIRROR, "ab") as f:                # 1.2 版会把这样的行也抄进第二份
+            f.write(b'{"id":"a1","t":"comment"}\n')
+        self.assertEqual(self.v()["notes"], [])
+        before = self.d.log.read_bytes()
+        self.d.restore_log()
+        self.assertEqual(self.d.log.read_bytes(), before)
+
+    def test_log_linked_to_another_folder_is_not_written(self):
+        other = Path(self.t.name, "别处.txt")
+        other.write_bytes(b"not mine\n")
+        self.d.log.unlink(missing_ok=True)
+        self.d.log.symlink_to(other)
+        md = self.p.read_bytes()
+        h = self.part("L-03")
+        for f in (lambda: ops.comment(self.d, "user", "L-03", "一"), lambda: ops.look(self.d, "user", "L-03"), lambda: ops.set_mode(self.d, False),
+                  lambda: ops.save(self.d, "L-03", h["hash"], h["raw"].replace("结束", "完了")), lambda: ops.set_label(self.d, "L-03", "必抄")):
+            self.raises("链接", f)
+        self.assertEqual((other.read_bytes(), self.p.read_bytes()), (b"not mine\n", md))
+        self.assertTrue(any("链接" in p for p in self.v()["problems"]))      # 照样打得开，也说得出来
+        other.write_text(json.dumps({"id": "a-1", "at": core.now(), "by": "claude", "t": "add", "kind": "item", "unit": "L", "title": "排着队的", "text": "字"}) + "\n")
+        self.v()
+        self.v()
+        self.assertEqual(self.p.read_bytes(), md, "记不下「已经写进去了」，就先不写进正文")
+        self.d.log.unlink()
+        self.d.log.symlink_to(Path(self.t.name, "还没有.jsonl"))              # 指着一个还不存在的文件：也不替它建
+        self.raises("链接", self.d.append, {"id": "x"})
+        self.assertFalse(Path(self.t.name, "还没有.jsonl").exists())
+        self.d.log.unlink()
+        (self.dir / "记录.jsonl").touch()
+        self.d.log.symlink_to("记录.jsonl")                                   # 指着同一个文件夹里的：照常
+        ops.comment(self.d, "user", "L-03", "一")
+        self.assertEqual(len(self.v()["comments"]), 1)
+
     def test_status(self):
         c = self.comment("L-02", "再拆蕴含")
         st = lambda: self.v()["comments"][0]["status"]
@@ -374,6 +442,42 @@ class Parallel(Base):
         self.assertIn("别人写的。", self.text())
         self.assertNotIn("我的", self.text())
         self.assertEqual([x for x in os.listdir(self.dir) if x.endswith(".tmp")], [])
+
+
+class Between(Base):
+    """工具读完、还没写进去的那一瞬间，别的程序改了同一条：不写，把那处改动拿出来让用户看。"""
+
+    def race(self, act, old, new):
+        real, hit = self.d._put, []
+
+        def put(data):
+            if not hit:
+                hit.append(1)
+                self.p.write_text(self.text().replace(old, new), encoding="utf-8")
+            return real(data)
+        self.d._put = put
+        self.raises("别处改过", act)
+        self.d._put = real
+        self.assertTrue(hit)
+        self.assertEqual(self.text(), SHEET.replace(old, new), "别人写的留着，工具的没有写进去")
+        self.assertNotIn(new, self.d.accepted(), "没有问过用户，不能算认可")
+        self.assertEqual([p["kind"] for p in self.v()["pending"]], ["changed"])
+
+    def test_row_label(self):                                  # 上面插进一行：标签不能落到另一行上
+        p = self.part("L-01")
+        n = next(i for i, l in enumerate(p["raw"].split("\n")) if "否定 ⇒" in l)
+        self.race(lambda: ops.set_label(self.d, "L-01", "必抄", n, p["hash"]), "| 否定 ∃ |", "| 别人加的 | 9 | |\n| 否定 ∃ |")
+
+    def test_item_label(self):
+        self.race(lambda: ops.set_label(self.d, "L-03", "必抄"), "结束。", "别人写的。")
+
+    def test_accepted_suggestion(self):
+        s = ops.suggest(self.d, "claude", "L-02", "先翻量词\n", "先换量词\n", "更清楚")["id"]
+        self.race(lambda: ops.decide(self.d, s, True), "最后检查", "最后再看一遍")
+        self.assertEqual([x["state"] for x in self.v()["suggestions"]], ["open"])
+
+    def test_delete(self):
+        self.race(lambda: ops.delete(self.d, "L-03"), "结束。", "结束。\n\n别人刚加的一大段")
 
 
 class Approval(Base):

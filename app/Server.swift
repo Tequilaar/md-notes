@@ -18,8 +18,9 @@ enum Config {
     static let data: String = {
         guard let s = env["MDNOTE_DATA"], !s.isEmpty else { return home + "/.local/share/md-notes" }
         let lead = s.hasPrefix("//") && !s.hasPrefix("///") ? "//" : s.hasPrefix("/") ? "/" : ""
+        guard !lead.isEmpty else { return home + "/" + s.split(separator: "/").filter { $0 != "." }.joined(separator: "/") }      // 相对路径：服务在家目录里启动，从那里算起
         let p = lead + s.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
-        return p.isEmpty ? "." : p
+        return p
     }()
     static let dataHash = String(SHA256.hash(data: Data(data.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16))
     static let log = URL(fileURLWithPath: data).appendingPathComponent("server.log")
@@ -145,6 +146,11 @@ final class Server {
         guard let py = Config.python else { return "这台 Mac 上没找到 python3。装好以后点「重试」。" }
         guard FileManager.default.isReadableFile(atPath: Config.script) else { return "找不到工具的程序文件：\(Config.script)\n把工具重新装一次（在它的文件夹里运行 ./install.sh）。" }
         let fm = FileManager.default
+        // 源码文件夹里的那一份不碰真正的记录（规矩和 mdnote_core.data_dir 一样）：连记录文件夹和日志也不建
+        let folder = URL(fileURLWithPath: Config.script).resolvingSymlinksInPath().deletingLastPathComponent()
+        if (Config.env["MDNOTE_DATA"] ?? "").isEmpty, Config.env["MDNOTE_LIVE"] != "1", fm.fileExists(atPath: folder.appendingPathComponent(".git").path) {
+            return "这个应用是直接在源码文件夹里构建的，不用你真正的记录。\n平时用：在源码文件夹里运行 ./install.sh，打开装好的那一个。"
+        }
         try? fm.createDirectory(atPath: Config.data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if !fm.fileExists(atPath: Config.log.path) { fm.createFile(atPath: Config.log.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
         guard let h = try? FileHandle(forWritingTo: Config.log) else { return "写不了日志：\(Config.logShown)" }

@@ -62,7 +62,7 @@ build() {
     fi
     cp $B/AppIcon.icns "$OUT/Contents/Resources/"
     codesign --force --sign "$SIGN" --identifier "$ID" "$OUT" >&2; codesign --verify --strict "$OUT"
-    echo "构建好了（指纹 $hash）" >&2
+    echo "构建好了（指纹 ${hash}）" >&2
     echo "$(pwd)/$OUT"
 }
 

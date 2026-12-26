@@ -89,9 +89,9 @@ run() {      # run 段名 [给应用的参数]：返回时应用已经退出，r
     grep -v '^RESULT ' "$t/out-$s.txt" | sed "s/^/[$s] /"
     ok=$((ok + $(sed -E 's/.* ok=([0-9]+).*/\1/' <<< "$r"))); bad=$((bad + $(sed -E 's/.* bad=([0-9]+).*/\1/' <<< "$r"))); later=$(sed -E 's/.* front=([0-9]+).*/\1/' <<< "$r")
     case "$s" in
-        orphan) yes "[$s] 应用是被强行结束的（退出码 $rc）" test "$rc" = 137 ;;
+        orphan) yes "[$s] 应用是被强行结束的（退出码 ${rc}）" test "$rc" = 137 ;;
         cold) no "[$s] 系统启动的那一份应用自己退出了" pgrep -qf "^$APP/Contents/MacOS/MDNotes" ;;
-        *) yes "[$s] 应用是自己正常退出的（退出码 $rc）" test "$rc" = 0 ;;
+        *) yes "[$s] 应用是自己正常退出的（退出码 ${rc}）" test "$rc" = 0 ;;
     esac
 }
 serve() {      # 启动一个不是应用启动的服务
@@ -165,6 +165,7 @@ sys.path.insert(0, sys.argv[1])
 import mdnote
 port, said = int(os.environ["MDNOTE_PORT"]), []
 mdnote.core.DEFAULT_PORT = port                     # 装作临时端口就是默认端口
+mdnote.app_port = lambda: port                      # 也装作装着的应用管的就是这个端口（命令行只在应用自己的端口上才叫它）
 mdnote.running = lambda: None                       # 装作服务没在跑
 mdnote.ping = lambda *a, **k: {"app": "mdnote"}     # 叫过以后装作它马上起来了
 mdnote.subprocess.run = lambda a, **k: said.append(list(a))

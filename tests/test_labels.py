@@ -378,7 +378,8 @@ def random_items(seed: int, n: int) -> list[str]:
     heads = [["名称", "标签"], ["名称", "公式", "标签"], ["名称", "标签", "备注"], ["名称", "值"], ["标签", "名称", "标签"], ["标签"], ["名称", " 标签 "], ["名称", "**标签**"], ["名称", "标签："]]
     other = ["一段话。", "带竖线的一句 a | b。", "- 列表", "- 列表 | 带竖线", "-", "* 星", "+ 加", "1. 第一", "2. 第二", "3) 第三", "> 引用", ">", "> > 两层", "```", "~~~", "```py", "````", "---", "***", "- - -", "--", "===",
              "=", "    缩进的代码", "<div>", "</div>", "<!-- 注 -->", "<!--", "-->", "<span>行内</span>", "<br>", "<pre>", "</pre>", "<?x", "?>", "$$", "$$ a $$", "$$ a", "b $$ 尾", "# 标题不会在这里", "[a]: b",
-             "a | b", "| 单独一行 |", "|---|---|", "名 | 标签", "\\| 转义", "\t制表", "字  ", "<table>", "<details>", "</details>"]
+             "a | b", "| 单独一行 |", "|---|---|", "名 | 标签", "\\| 转义", "\t制表", "字  ", "<table>", "<details>", "</details>",
+             "\u3000", "\u00a0", "\u3000\u3000字", "```\u3000", "- \u3000", "[a]: b\u3000"]
     pre = ["", "", "", "", " ", "  ", "   ", "    ", "> ", ">", "> > ", "  > ", "- ", "1. ", "  - ", ">  ", "\t", "> - ", "- > ", "      ", "     "]
 
     def table():
@@ -413,7 +414,7 @@ def random_items(seed: int, n: int) -> list[str]:
             else:
                 out.append(rnd.choice(pre) + rnd.choice(other))
             if rnd.random() < .45:
-                out.append(rnd.choice(["", "", "", ">", "  ", "\t"]))
+                out.append(rnd.choice(["", "", "", ">", "  ", "\t", "\u3000", "\u00a0", " \u3000 ", "> \u3000"]))
         return out
 
     out = []
@@ -677,6 +678,35 @@ class Rows(Base):
         self.assertEqual(self.text(), SHEET)
         ops.add(self.d, "claude", "item", "L", "新的一条", "名 | 标签\n--- | ---\n甲 |\n乙 | 待定\n\n```\n| 名 | 标签 |\n|---|---|\n| 丙 | 必抄 |\n```")      # 空着、待定、代码块里的：可以
 
+    def test_new_content_cannot_bring_numbered_items(self):
+        """夹在内容里的带编号的小标题会变成真的条目：标签和编号就都不是用户和工具定的了。写没写标签都不收；不带编号的小标题照常。"""
+        self.sheet(SHEET)
+        for body in ("字\n\n###### L-07 夹带\n标签：必抄\n\n别的", "字\n\n###### L-07 夹带\n\n别的"):
+            for kind, unit in (("item", "L"), ("example", "L-02")):
+                with self.assertRaises(NoteError, msg=body) as e:
+                    ops.add(self.d, "claude", kind, unit, "新的一条", body)
+                self.assertIn("L-07", str(e.exception))
+        with self.assertRaises(NoteError):
+            ops.add(self.d, "claude", "item", "L", "新的一条", "---\na: b\n---\n\n#### L-07 夹带\n标签：必抄")      # 开头像文件信息，也藏不住
+        ops.add(self.d, "claude", "item", "L", "新的一条", "字\n\n#### 小标题\n\n别的")
+        self.assertEqual([(p["id"], p["label"]) for p in self.v()["parts"] if core.is_item(p)], [("L-01", MUST), ("L-02", TODO), ("L-03", DROP), ("L-04", TODO)])
+
+    def test_bare_bar_in_a_formula_stops_the_label(self):
+        """公式里没转义的 | 把格子切断了：「标签」那一格其实是别的东西，提建议和直接改都不动它。"""
+        text = ("# 小抄\n\n## L · 逻辑\n\n### L-01 一\n标签：待定\n\n| 名称 | 公式 | 标签 |\n|---|---|---|\n| 条件概率 | $P(a|b)$ | |\n| $P(c|d)$ | | |\n| 丙 | 1 | 重要 |\n| 丁 $P(a\\|b)$ | 2 | |\n\n"
+                "### L-02 二\n标签：待定\n\n名称 | 公式 | 标签\n---|---|---\n$P(c|d)$ | | \n")
+        self.sheet(text)
+        for key, n, row, say in (("L-01", 5, "条件概率", "\\mid"), ("L-01", 6, "$P(c|d)$", "\\mid"), ("L-01", 7, "丙", "重要"), ("L-02", 5, "$P(c|d)$", "\\mid")):
+            for f in (lambda: ops.suggest_label(self.d, "claude", key, MUST, "常考", row=row), lambda: ops.set_label(self.d, key, MUST, row=n)):
+                with self.assertRaises(NoteError, msg=row) as e:
+                    f()
+                self.assertIn(say, str(e.exception))
+        self.assertEqual(self.text(), text)
+        self.assertEqual(self.d.events()[0], [])
+        s = ops.suggest_label(self.d, "claude", "L-01", MUST, "常考", row="丁")      # 写成 \\| 的不受影响
+        ops.decide(self.d, s["id"], True)
+        self.assertIn("| 丁 $P(a\\|b)$ | 2 | 必抄 |", self.text())
+
 
 class Command(Base):
     def run_cli(self, *a):
@@ -739,6 +769,16 @@ class Page(unittest.TestCase):
         self.same("EDGE2", EDGE2)
         self.same("WAYS", WAYS)
         self.same("SHEET", SHEET)
+
+    def test_lines_with_only_a_wide_space(self):
+        """只有全角空格（或不换行空格）的一行：排版时是一行字，不是空行，列表和引用不在这里断开。"""
+        for w in ("\u3000", "\u00a0"):
+            a = f"## A · x\n\n### A-01 一\n标签：待定\n\n1. | 名称 | 标签 |\n   |---|---|\n{w}\n   | 甲 | 乙 |\n | 名称 | 标签 |\n |---|---|\n | 丙 | |\n"
+            b = f"## A · x\n\n### A-01 一\n标签：待定\n\n- 一条\n{w}\n| 名 | 标签 |\n|---|---|\n| 甲 | |\n"
+            c = f"## A · x\n\n### A-01 一\n标签：待定\n\n| 名 | 标签 |\n|---|---|\n| 甲 | |\n{w}\n| 乙 | |\n"
+            for name, t, n in (("a", a, 1), ("b", b, 0), ("c", c, 1)):
+                self.same(name, t)
+                self.assertEqual(len(counts(t)["row_labels"].get("A-01", [])), n, name)
 
     def test_random_tables(self):
         """随机拼出来的 1500 条：哪几行算表格的行、各是哪个标签，服务和页面一条一条对。种子是定死的，每次跑的都是同一批。"""

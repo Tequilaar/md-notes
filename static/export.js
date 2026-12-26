@@ -134,7 +134,7 @@ function build(job) {
     }
     const fold = lv && sheet && job.solutions === 'fold' && R.hidesAnswer(p), lab = R.isItem(p) ? R.own(p) : '';
     const hd = lv ? `<h${lv}>${piece(link(r.head))}</h${lv}>` + (lab ? `<span class="chip l-${R.LABELS.indexOf(lab)}">${esc(lab)}</span>` : '') : '';
-    const inn = `<div class="in"><div class="bd">${piece(link(r.body))}</div><div class="kids">${inner}</div></div>`, a = `class="pt lv${lv}${fold ? ' fo' : ''}" id="sec-${i}" data-k="${esc(p.key)}"`;
+    const inn = `<div class="in"><div class="bd">${piece(link(r.body))}</div><div class="kids">${inner}</div></div>`, a = `class="pt lv${lv}${fold ? ' fo' : ''}" id="sec-${i}" data-k="${i}"`;      /* data-k 写第几段，不写段名：段名是标题里来的字，里面可能有上面那两个记号 */
     return fold ? `<details ${a}><summary class="hd">${hd}</summary>${inn}</details>` : `<section ${a}>${lv ? `<div class="hd">${hd}</div>` : ''}${inn}</section>`;
   }
   const body = `<div${R.deep(parts, sheet) ? ' class="deep"' : ''}>${top.map(sec).join('')}</div>`;
@@ -146,15 +146,15 @@ function build(job) {
     return `<a class="t${r.d}" href="#sec-${idx.get(r.p.key)}">${n.code ? `<b>${esc(n.code)}</b>` : ''}<span>${piece(R.line(n.text).replace(/<a data-href="[^"]*"[^>]*>|<\/a>/g, ''))}</span></a>`;
   }).join('');
 
-  /* 标记：换成浏览器的数法；压在公式上的，把公式里每个符号的位置一起给出去 */
+  /* 标记（按第几段放，和 sec() 里的 data-k 对上）：换成浏览器的数法；压在公式上的，把公式里每个符号的位置一起给出去 */
   const marks = {}, syms = {};
   for (const m of job.marks || []) {
     const i = idx.get(m.unit);
     if (i === undefined || gone[i]) continue;
-    (marks[m.unit] = marks[m.unit] || []).push([R.fromCP(parts[i].raw, m.s), R.fromCP(parts[i].raw, m.e)]);
+    (marks[i] = marks[i] || []).push([R.fromCP(parts[i].raw, m.s), R.fromCP(parts[i].raw, m.e)]);
   }
   for (const key of Object.keys(marks)) {
-    const r = out[idx.get(key)], t = syms[key] = {};
+    const r = out[key], t = syms[key] = {};
     for (const m of (r.head + r.body).matchAll(/<(?:span|div) class="tex( disp)?" data-s="(\d+)" data-e="(\d+)" data-c="(\d+)" data-t="([^"]*)">/g)) {
       if (!marks[key].some(x => +m[3] > x[0] && +m[2] < x[1])) continue;
       const list = R.symbols(un(m[5]), !!m[1]);

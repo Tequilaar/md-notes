@@ -716,6 +716,9 @@ final class TestHook {
         act(t, "文件", "新标签页")
         let t2 = app.tabs.last
         check("第二页也说服务没有起来", await until(30) { app.tabs.count == 2 && t2 !== t && t2?.status.mode == .failed }, t2?.status.mode)
+        act(t, "文件", "新标签页")                                    // 第三页留给最后那一步：点 Dock 图标
+        let t3 = app.tabs.last
+        check("第三页也说服务没有起来", await until(30) { app.tabs.count == 3 && t3 !== t && t3 !== t2 && t3?.status.mode == .failed }, t3?.status.mode)
         close(Self.plug)
         t.status.retry.performClick(nil)
         check("腾出端口后点「重试」：页面出来了", await until(30) { t.ready && t.status.isHidden && app.server.owns && !t.window.title.isEmpty }, t.status.body.stringValue)
@@ -724,6 +727,12 @@ final class TestHook {
             t2.web.load(URLRequest(url: Config.url("/")))             // 不经过「重试」的一次载入（平时比如按了「后退」）
             check("那一页从别的路载入成功了：盖着的那一层自己收掉，标题跟上", await until(15) { t2.ready && t2.status.isHidden && t2.wanted == nil && t2.window.title == "MD 批注" },
                   "盖着=\(!t2.status.isHidden) 还等着载入=\(t2.wanted?.absoluteString ?? "没有") 标题=\(t2.window.title)")
+        }
+        if let t3, t3 !== t {
+            check("第三页还盖着「服务没有起来」", t3.status.mode == .failed)
+            app.present(t3)
+            app.showMain(nil)                                         // 点 Dock 图标走的就是这里
+            check("服务已经好了，点一下 Dock 图标：这一页自己载入，不用再点「重试」", await until(30) { t3.ready && t3.status.isHidden }, t3.status.mode)
         }
     }
 

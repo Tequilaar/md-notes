@@ -297,7 +297,7 @@ class Looks(Base):
         self.look_row(d, "L-01", "| 乙 |", 2)
         self.edit(d, "L-01", lambda r: r.replace("| 乙 | $b$ | |\n", "").replace("| 甲 | $a$", "| 乙 | $a$"))
         self.assertEqual(self.looks(d), {})
-        self.assertEqual(self.lost(d), [("L-01", "乙", 2, "改表格的时候，这一行的名字给了另一行，对不上了"), ("L-01", "甲", 1, "表格的这一行现在没有了")])
+        self.assertEqual(self.lost(d), [("L-01", "乙", 2, "改表格的时候，分不清是不是原来那一行，对不上了"), ("L-01", "甲", 1, "表格的这一行现在没有了")])
         self.assertEqual(self.v(d)["looks_lost"], {"L-01": 3})
         self.edit(d, "L-01", lambda r: r.replace("$c$", "$c'$"))                     # 之后再改别处，对不上的还是对不上
         self.assertEqual(self.looks(d), {})
@@ -305,6 +305,97 @@ class Looks(Base):
         ops.undo(d)
         self.assertEqual(self.looks(d), {("L-01", "甲"): 1, ("L-01", "乙"): 2})
         self.assertEqual(self.lost(d), [])
+
+    def put_rows(self, d, *rows):
+        self.edit(d, "L-01", lambda r: "\n".join(r.split("\n")[:5] + [f"| {a} | {b} | |" for a, b in rows]))
+
+    def test_undo_brings_back_every_lookup(self):
+        """名字没变的「查过」不用另记，撤销时也不能再按名字算一遍：正文一个字不差地回来了，次数也要回到原样。"""
+        d = self.rows()
+        for before, after in (([("甲", 1)], [("甲", 2), ("乙", 1)]), ([("甲", 1), ("乙", 2)], [("甲", 3), ("丙", 1), ("乙", 2)])):
+            self.put_rows(d, *before)
+            self.look_row(d, "L-01", "| 甲 |")
+            was, text = ops.looks_view(ops.load(d)), d.read()
+            self.put_rows(d, *after)
+            self.assertEqual(set(self.looks(d)), {("L-01", "甲")})
+            ops.undo(d)
+            self.assertEqual((d.read(), ops.looks_view(ops.load(d))), (text, was))
+            self.assertEqual(self.lost(d), [])
+
+    def test_untouched_row_keeps_its_lookups_when_its_name_is_shared(self):
+        """删了甲、又在下面加了另一行也叫乙：原来的乙一字没动，次数还是它的，不能按位置算到新的那一行上。"""
+        d = self.rows()
+        self.put_rows(d, ("甲", 1), ("乙", 2))
+        self.look_row(d, "L-01", "| 乙 |")
+        self.put_rows(d, ("乙", 2), ("乙", 3))
+        self.assertEqual(self.looks(d), {("L-01", "乙 | 2"): 1})
+        ops.undo(d)
+        self.assertEqual(self.looks(d), {("L-01", "乙"): 1})
+        self.put_rows(d, ("乙", 4), ("乙", 5))                        # 两行都叫乙，哪一行都不是原来的样子：列出来，不猜
+        self.assertEqual(self.looks(d), {})
+        self.assertEqual([x[:3] for x in self.lost(d)], [("L-01", "乙", 1)])
+        self.put_rows(d, ("丙", 4), ("乙", 5))                        # 后来只剩一行叫乙：还是不知道是不是它
+        self.assertEqual(self.looks(d), {})
+        self.assertEqual([x[:3] for x in self.lost(d)], [("L-01", "乙", 1)])
+
+    def test_another_old_row_moved_into_its_place(self):
+        """两行都叫甲，查的是前一行。改完以后它的位置上是原来的后一行整行搬上来的：不是它，列出来，不算到那一行头上。"""
+        d = self.rows()
+        self.put_rows(d, ("甲", 3), ("甲", 4))
+        self.look_row(d, "L-01", "| 甲 | 3")
+        self.assertEqual(self.looks(d), {("L-01", "甲 | 3"): 1})
+        self.put_rows(d, ("甲", 4), ("丁", 5))
+        self.assertEqual(self.looks(d), {})
+        self.assertEqual([x[:3] for x in self.lost(d)], [("L-01", "甲 | 3", 1)])
+
+    def test_name_of_a_deleted_row_given_to_another_row(self):
+        """甲那一行删了，后来乙改叫甲：甲的次数不能算到原来的乙头上。删了又原样写回来的，还是它。"""
+        d = self.rows()
+        self.put_rows(d, ("甲", 1), ("乙", 2))
+        self.look_row(d, "L-01", "| 甲 |")
+        self.put_rows(d, ("乙", 2))
+        self.assertEqual(self.looks(d), {})
+        self.put_rows(d, ("甲", 1), ("乙", 2))
+        self.assertEqual(self.looks(d), {("L-01", "甲"): 1}, "原样写回来的")
+        self.put_rows(d, ("乙", 2))
+        self.put_rows(d, ("甲", 2))
+        self.assertEqual(self.looks(d), {})
+        self.assertEqual([x[:3] for x in self.lost(d)], [("L-01", "甲", 1)])
+        ops.undo(d)
+        ops.undo(d)
+        self.assertEqual(self.looks(d), {("L-01", "甲"): 1}, "撤销到删掉以前：又是它的")
+        self.look_row(d, "L-02", "| 子 |")                            # 只有名字和标签两列：没有别的格子可对，也不猜
+        self.edit(d, "L-02", lambda r: r.replace("| 子 | |\n", ""))
+        self.edit(d, "L-02", lambda r: r.replace("| 丑 |", "| 子 |"))
+        self.assertEqual(self.looks(d), {("L-01", "甲"): 1})
+
+    def test_name_typed_back(self):
+        """名字改了、又改回来，没有别的格子可对：用撤销、或者在工具外面改回来，就又对上；在页面里手动改回来，分不清是不是原来那一行，说明里也这样说。"""
+        d = self.rows()
+        self.look_row(d, "L-02", "| 子 |")
+        rename = lambda a, b: self.edit(d, "L-02", lambda r: r.replace(f"| {a} |", f"| {b} |"))
+        there = {("L-02", "子"): 1}
+        rename("子", "子子")
+        self.assertEqual(self.lost(d), [("L-02", "子", 1, "表格的这一行现在没有了")])
+        ops.undo(d)
+        self.assertEqual((self.looks(d), self.lost(d)), (there, []), "撤销")
+        rename("子", "子子")
+        d.path.write_text(d.read().replace("| 子子 |", "| 子 |"), encoding="utf-8")
+        ops.pending(d, "L-02", True)                                  # 「先同意再改」开着：外面的改动点了保留才算数
+        self.assertEqual((self.looks(d), self.lost(d)), (there, []), "在工具外面改回来")
+        rename("子", "子子")
+        rename("子子", "子")
+        self.assertEqual((self.looks(d), self.lost(d)), ({}, [("L-02", "子", 1, "改表格的时候，分不清是不是原来那一行，对不上了")]), "在页面里手动改回来")
+        ops.undo(d)
+        ops.undo(d)
+        self.assertEqual((self.looks(d), self.lost(d)), (there, []))
+
+    def test_table_with_only_a_label_column(self):
+        d = self.rows(ROWS + "\n### L-03 只有标签\n\n| 标签 |\n|---|\n| |\n| 必抄 |\n")
+        p = self.part("L-03", self.v(d))
+        for n in (4, 5):
+            self.raises("除了标签没有别的字", ops.look, d, "user", "L-03", n, p["hash"])
+        self.raises("不在带「标签」一列的表格里", ops.look, d, "user", "L-03", 2, p["hash"])
 
     def test_rows_reordered_or_edited_keep_their_lookups(self):
         d = self.rows()
@@ -337,7 +428,7 @@ class Looks(Base):
         ops.undo(d)
         self.edit(d, "L-01", lambda r: r.replace("| 乙 | $b$ | 讲义 | |\n", "").replace("| 甲 | $a$", "| 乙 | $a$"))      # 删了乙，甲改叫乙：别的格子整个是原来甲的
         self.assertEqual(self.looks(d), {})
-        self.assertEqual(self.lost(d), [("L-01", "乙", 2, "改表格的时候，这一行的名字给了另一行，对不上了"), ("L-01", "甲", 1, "表格的这一行现在没有了")])
+        self.assertEqual(self.lost(d), [("L-01", "乙", 2, "改表格的时候，分不清是不是原来那一行，对不上了"), ("L-01", "甲", 1, "表格的这一行现在没有了")])
         ops.undo(d)
         self.edit(d, "L-01", lambda r: r.replace("| 甲 | $a$ | 讲义", "| 丁 | $d$ | 讲义"))      # 原来的位置上名字和公式都换了，只剩大家都有的那一格：是换了一行
         self.assertEqual(self.looks(d), {("L-01", "乙"): 2})
@@ -354,7 +445,7 @@ class Looks(Base):
         self.look_row(d, "L-01", "| 乙 |", 2)
         self.edit(d, "L-01", lambda r: r.replace("| 乙 | $b$ | 二 | |\n", "").replace("| 甲 | $a$ | 一", "| 乙 | $a$ | 一改"))
         self.assertEqual(self.looks(d), {})
-        self.assertEqual(self.lost(d), [("L-01", "乙", 2, "改表格的时候，这一行的名字给了另一行，对不上了"), ("L-01", "甲", 1, "表格的这一行现在没有了")])
+        self.assertEqual(self.lost(d), [("L-01", "乙", 2, "改表格的时候，分不清是不是原来那一行，对不上了"), ("L-01", "甲", 1, "表格的这一行现在没有了")])
         ops.undo(d)
         self.assertEqual(self.looks(d), {("L-01", "甲"): 1, ("L-01", "乙"): 2})
 

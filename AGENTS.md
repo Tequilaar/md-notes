@@ -29,10 +29,10 @@
 | # | 保证 | 谁负责 | 钉住它的测试 |
 |---|---|---|---|
 | 1 | 来回不变：切开再拼回去，和文件一个字节不差；打开不会改文件 | `core.split`、`joined`、`Doc.read` | Split.test_roundtrip_and_keys、test_no_change_on_open、Misc.test_crlf_and_bom_kept |
-| 2 | 正文不丢：每次替换前留一版，写入是原子的，别的程序同时写会被发现 | `Doc.write`、`_put`、`keep_version` | Parallel（3 项）、Misc.test_versions_kept、test_xattr_survives_save |
+| 2 | 正文不丢：每次替换前留一版，写入是原子的，别的程序同时写会被发现 | `Doc.write`、`_put`、`keep_version` | Parallel 整组、Misc.test_versions_kept、test_xattr_survives_save |
 | 3 | 批注记录只追加：旧行不重写，坏行留着并报告，读不了就报错，本机第二份能补回来 | `Doc.append`、`events`、`mirror` | Log.test_torn_last_line、test_unreadable_log_is_an_error、test_lost_log_can_come_back |
-| 4 | 批注的位置不乱跳，批注不丢：不做模糊匹配，旧的段名照样认 | `core.split`、`locate`、`ops.place`、`ops.follow` | Anchors（8 项）、Mark.test_mark_follows_text、Deep.test_names_from_1_1 |
-| 5 | 先同意再改：开着时，AI 改不了已有的正文，要用户点了才算。新加的条目直接进正文，标「待定」和「新加」；注意 `GET /api/doc` 会把排队的新条目写进去 | `core.reconcile`、`Doc.strict`、`ops.suggest`、`decide`、`pending`、`unlinked` | Approval（13 项）、Review.test_ai_cannot_set_labels_or_touch_plain_md、tests/test_moved.py |
+| 4 | 批注的位置不乱跳，批注不丢：不做模糊匹配，旧的段名照样认 | `core.split`、`locate`、`ops.place`、`ops.follow` | Anchors 整组、Mark.test_mark_follows_text、Deep.test_names_from_1_1 |
+| 5 | 先同意再改：开着时，AI 改不了已有的正文，要用户点了才算。新加的条目直接进正文，标「待定」和「新加」；注意 `GET /api/doc` 会把排队的新条目写进去 | `core.reconcile`、`Doc.strict`、`ops.suggest`、`decide`、`pending`、`unlinked` | Approval 整组、Review.test_ai_cannot_set_labels_or_touch_plain_md、tests/test_moved.py |
 | 6 | 只在本机：只听 127.0.0.1，检查 Host、Origin 和口令 | `mdnote_server` | Server.test_guards、test_images_only_if_referenced |
 
 跟着来的几条规矩：
@@ -41,6 +41,7 @@
 - 规则写在 Python 里（core、ops）。页面要用到推出来的结论，优先让服务算好放进数据里。同一条规则不要有第三份；非要有两份，就加测试把两份钉在一起（见 `tests/test_contract.py`）。页面怎么摆的规矩（按标签看时留下什么、谁放在谁下面、目录）只在 `static/render.js` 里有一份，页面和导出共用，见 DECISIONS。
 - 引用方向：`mdnote_core` 只用标准库；`mdnote_ops` 只引用 core；`mdnote_export` 引用 core、ops、tikz；服务和命令行引用它们；页面只说 HTTP；应用只通过本机 HTTP 和 `mdnote` 命令和工具打交道。
 - 给用户看的字用平常的中文：短句、常用词，不用箭头和缩写。
+- shell 脚本里，变量后面紧跟着中文时写成 `${名字}`，不写 `$名字`：系统自带的 bash 会把中文的一部分当成变量名，中途停下（有测试）。
 
 ## 怎么测
 
@@ -53,6 +54,8 @@ node tests/e2e.mjs 3         # 某一组没过，先单独再跑一次这一组
 ```
 
 要有 Python 3.9 或更新、Node.js 22 或更新、Google Chrome，`tests/webkit.sh` 和 `tests/app.sh` 还要 `swiftc`。在哪个文件夹里运行都行。
+
+安装演练默认照中文终端来跑（`LANG=zh_CN.UTF-8`）。动了 `install.sh`，再在没有 `LANG` 时跑一遍：`MDNOTE_TEST_LANG= python3 -m unittest tests.test_install`。
 
 ## 测试要安静
 
@@ -72,7 +75,7 @@ node tests/e2e.mjs 3         # 某一组没过，先单独再跑一次这一组
 4. `mdnote_core.VERSION` 和 CHANGELOG 最上面一版一致（有测试）。
 5. 提交、打标签，然后 `./install.sh`。
 6. `./install.sh status` 和 `GET /api/ping` 报的是新版本。页面「更多」里也是。
-7. 知道怎么退：`./install.sh rollback`。
+7. 知道怎么退：`./install.sh rollback`（只退工具，`/Applications` 里的应用不跟着退）。
 
 ## 什么叫做完
 

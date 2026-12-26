@@ -72,6 +72,54 @@ class Server(unittest.TestCase):
         self.assertEqual(self.j("POST", f"/api/image?f={self.d.id}", b"<svg/>")[0], 415)
         self.assertEqual(self.j("POST", f"/api/image?f=nope", PNG)[0], 404)
 
+    def raw(self, data):
+        """在一条连接上原样发出去，把收到的全部拿回来。"""
+        with socket.create_connection(("127.0.0.1", srv.PORT), timeout=10) as k:
+            k.sendall(data)
+            k.shutdown(socket.SHUT_WR)
+            out = b""
+            while True:
+                x = k.recv(65536)
+                if not x:
+                    return out
+                out += x
+
+    def test_unknown_document_does_not_leave_the_body_behind(self):
+        """往一个没登记的文件里贴图片：回答 404，图片的内容不能被当成这条连接上的下一个请求。"""
+        host = f"127.0.0.1:{srv.PORT}"
+        inner = f"GET /api/ping HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()
+        out = self.raw(f"POST /api/image?f=nope HTTP/1.1\r\nHost: {host}\r\nX-Mdnote-Token: {srv.TOKEN}\r\nContent-Length: {len(inner)}\r\n\r\n".encode() + inner)
+        self.assertEqual(out.count(b"HTTP/1.1 "), 1, out)
+        self.assertIn(b"HTTP/1.1 404", out)
+        self.assertNotIn(b'"app"', out)
+
+    def test_other_websites_cannot_read_the_api(self):
+        """GET /api/doc 会把排队的新条目写进正文：别的网站发来的不答，正文不动；不带这两个头的照常。"""
+        p = self.dir / "Q.md"
+        p.write_text(SHEET, encoding="utf-8")
+        d = core.Doc(p)
+        core.remember(d)
+        ops.add(d, "claude", "item", "L", "排着队的一条", "正文")
+        f, bad = f"/api/doc?f={d.id}", ({"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://evil.example"}, {"Origin": "null"})
+        for h in bad:
+            for path in (f, f.replace("/api", "/%61pi"), "/api/files", f"/api/rev?f={d.id}"):
+                s, b, _ = self.req("GET", path, headers=h)
+                self.assertEqual((s, json.loads(b)["ok"]), (403, False), (path, h))
+            self.assertEqual(self.req("GET", "/api/ping", headers=h)[0], 200, h)
+            self.assertEqual(self.req("GET", "/", headers=h)[0], 200, "从别处点链接打开页面")
+            self.assertEqual(self.req("GET", "/static/app.js", headers=h)[0], 200, h)
+        self.assertEqual(p.read_text(encoding="utf-8"), SHEET)
+        for h in ({"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {"Origin": f"http://127.0.0.1:{srv.PORT}"}, {}):
+            self.assertEqual(self.req("GET", f, headers=h)[0], 200, h)
+        self.assertIn("排着队的一条", p.read_text(encoding="utf-8"))
+
+    def test_image_name_with_a_nul(self):
+        p = self.dir / "N.md"
+        p.write_text("# N\n\n![x](a%00b.png)\n", encoding="utf-8")
+        d = core.Doc(p)
+        core.remember(d)
+        self.assertEqual(self.req("GET", f"/img?f={d.id}&p=a%00b.png")[0], 404)
+
     def test_lookups_and_tags(self):
         """「查过」和快捷标签的三个地址：要令牌，回答里带着页面要的数据，缺东西时说一句人话。"""
         f, md = self.d.id, self.p.read_text(encoding="utf-8")

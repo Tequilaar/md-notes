@@ -46,6 +46,15 @@ ok(R.one('$$\na=1\n$$.\n\nMittel\n\n$$\nb=2\n$$').match(/class="tex disp"/g).len
 ok(/标签：必抄 因为/.test(vis('x\n') + un(R.part('### L-01 x\n标签：必抄 因为老师说\n', { level: 3, label: '待定' }).body.replace(/<[^>]*>/g, ''))), '标签行后面写了话就照样显示');
 ok(!nop(R.part('a\rb\r\rc <b>x</b>\n\n<div>\ny\n</div>\n').body), '单独的回车符');
 ok(/data-s="0" data-e="7"/.test(R.part('![a][b] x\n\n[b]: images/a.png\n', { refs: R.refs('[b]: images/a.png') }).body), '引用式图片有位置');
+/* 属性写得再怪也不能卡死：以前同一串字有很多种切法，一行一百来个字就要算好几分钟 */
+{
+  const t0 = Date.now(), long = ['<p a=' + 'a=a'.repeat(40) + '"">', '<p ' + 'openx=1 '.repeat(40) + '"">', '<p a=' + 'a'.repeat(5000) + '"">', '<p ' + 'open'.repeat(2000) + '"">'];
+  const child = require('child_process').spawnSync(process.execPath, ['-e', `const R=require(${JSON.stringify(S + '/render.js')}).make(require(${JSON.stringify(S + '/markdown-it/markdown-it.umd.min.js')}),require(${JSON.stringify(S + '/katex/katex.min.js')}));for(const x of ${JSON.stringify(long)})R.one(x+'\\n\\n乙');console.log('done')`], { timeout: 20000, encoding: 'utf8' });
+  ok(child.stdout === 'done\n', '很怪的属性不会让页面卡死 ' + (Date.now() - t0) + ' ms');
+  for (const [x, want] of [['<p align=center>', '<p>'], ['<div class="a" id=\'b\' width=50%>', '<div>'], ['<br/>', '<br>'], ['<br clear=all />', '<br>'], ['<ol reversed start=3>', '<ol>'], ['<details open>', '<details open>'], ['<td nowrap colspan = 2>', '<td>'],
+    ['<span style="color:red">', '<span style="color:red">'], ['<font color=red size=2>', '<span style="color:red">']]) ok(R.one('甲' + x + '乙').includes(want), '平常的属性照旧：' + x + ' → ' + R.one('甲' + x + '乙'));
+  ok(/<img[^>]* data-p="a\.png\?x=1"/.test(R.one('<div>\n<img src=a.png?x=1 width=50%>\n</div>')), '没有引号的地址里可以有等号');
+}
 /* ---- 页面和导出共用的几条规则：哪一段是什么、放在谁下面、按标签看时留下什么、目录列什么、链接指到哪里 ---- */
 {
   const P = (key, level, title, label, id) => ({ key, level, title, label: label || null, id: id === undefined ? (/^[A-Z]{1,3}\d{0,2}-(?:\d+e\d+|e\d+|\d+)/.exec(title) || [''])[0] : id, raw: '#'.repeat(level) + ' ' + title + '\n' });

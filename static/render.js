@@ -174,7 +174,8 @@ function make(markdownit, katex) {
 
   /* ---- 只放行少数几种 HTML 标签，属性一律去掉（颜色除外） ---- */
   const OK = new Set('br u mark sub sup kbd b i s em strong small del ins center p div hr ul ol li table thead tbody tr td th blockquote code pre h1 h2 h3 h4 h5 h6 details summary'.split(' '));
-  const ATTRS = /^(?:[\w:-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)\s*|(?:open|nowrap|reversed|compact)\s*)*$/i;
+  /* 没有引号的值、单独的一个词，后面必须是空白或者结尾。少了这一条，同一串字能有很多种切法，一行很短的字就能让页面卡死 */
+  const ATTRS = /^(?:[\w:-]+\s*=\s*(?:"[^"]*"\s*|'[^']*'\s*|[^\s"'>]+(?:\s+|$))|(?:open|nowrap|reversed|compact)(?:\s+|$))*$/i;
   function html(src, env, pos) {
     return src.replace(/<!--[\s\S]*?-->/g, '').split(/(<\/?[a-zA-Z][^<>]*>)/).map((x, i) => {
       if (!(i % 2)) return x.replace(/</g, '&lt;').replace(/>/g, '&gt;');

@@ -2,8 +2,10 @@
 
 不碰真的 ~/.local、/Applications、~/.local/share/md-notes 和 8802 端口：每次调用都给了临时的
 MDNOTE_PREFIX、MDNOTE_APPDIR、MDNOTE_DATA、MDNOTE_PORT 和 HOME，并且不真的打开应用（MDNOTE_OPEN_DRYRUN）。
+
+默认照真的终端那样设 LANG=zh_CN.UTF-8；最要紧的几项另外在没有 LANG 时也跑一遍。想让全部都在没有 LANG 时跑：MDNOTE_TEST_LANG= python3 -m unittest tests.test_install
 """
-import json, os, shutil, socket, subprocess, sys, tempfile, time, unittest, urllib.request
+import json, os, re, shutil, socket, subprocess, sys, tempfile, time, unittest, urllib.request
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -11,6 +13,7 @@ import mdnote_core as core
 
 SKIP = shutil.ignore_patterns(".git", "build.noindex", "__pycache__", "*.pyc", ".DS_Store", "node_modules")
 GIT = shutil.which("git")
+LANG = os.environ.get("MDNOTE_TEST_LANG", "zh_CN.UTF-8")
 # 假的 app/build.sh：按约定（MDNOTE_SCRIPT、MDNOTE_PYTHON、MDNOTE_PORT、MDNOTE_APP_NAME；Info.plist 里写 MDNoteScript 和 MDNoteBuildHash；
 # 最后一行输出应用的位置）造一个空壳应用，里面的程序只会等着。这样不用真的构建，也不会有窗口。
 STUB = r'''#!/bin/bash
@@ -34,6 +37,7 @@ cat > "$out/Contents/Info.plist" <<EOF
 <key>MDNoteScript</key><string>$script</string>
 <key>MDNotePython</key><string>$MDNOTE_PYTHON</string>
 <key>MDNoteBuildHash</key><string>$hash</string>
+<key>MDNotePort</key><integer>${MDNOTE_PORT:-8802}</integer>
 </dict></plist>
 EOF
 echo "一些别的输出"
@@ -78,7 +82,33 @@ def gone(pid: int) -> bool:
     return False
 
 
+def foreign_app(app: Path, script: str = "") -> Path:
+    """放一个会一直等着的假应用；script 空着就是别人的应用（没有 MDNoteScript）。返回它的程序。"""
+    exe = app / "Contents/MacOS/Other"
+    exe.parent.mkdir(parents=True)
+    key = f"<key>MDNoteScript</key><string>{script}</string>" if script else ""
+    (app / "Contents/Info.plist").write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>别的</string>{key}</dict></plist>\n', encoding="utf-8")
+    c = app.parent / "wait.c"
+    c.write_text("#include <unistd.h>\nint main(void) { for (;;) pause(); }\n")
+    subprocess.run(["cc", "-o", str(exe), str(c)], check=True)
+    c.unlink()
+    return exe
+
+
+class Scripts(unittest.TestCase):
+    def test_no_bare_variable_right_before_a_chinese_character(self):
+        """系统自带的 bash 3.2 在 UTF-8 的终端里，会把 $名字 后面紧跟着的中文的头一个字节当成名字的一部分，然后中途停下。要写成 ${名字}。"""
+        bad = []
+        for f in sorted(p for p in ROOT.rglob("*.sh") if not {"build.noindex", "node_modules", ".git"} & set(p.parts)):
+            for n, l in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+                if not l.lstrip().startswith("#") and re.search(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", re.sub(r"\s#\s.*", "", l)):
+                    bad.append(f"{f.relative_to(ROOT)}:{n}")
+        self.assertEqual(bad, [])
+
+
 class Base(unittest.TestCase):
+    lang = LANG
+
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
         self.addCleanup(self.t.cleanup)
@@ -90,7 +120,7 @@ class Base(unittest.TestCase):
         self.lib, self.link, self.port = self.prefix / "lib/md-notes", self.prefix / "bin/mdnote", free_port()
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "TMPDIR": str(t), "MDNOTE_PREFIX": str(self.prefix), "MDNOTE_APPDIR": str(self.apps),
                     "MDNOTE_NO_APP": "1", "MDNOTE_PORT": str(self.port), "MDNOTE_DATA": str(self.data), "MDNOTE_OPEN_DRYRUN": "1", "MDNOTE_PYTHON": sys.executable,
-                    "MDNOTE_BUNDLE_ID": "local.md-notes.test", "MDNOTE_APP_NAME": "MD 批注 Test", "GIT_CONFIG_NOSYSTEM": "1"}
+                    "MDNOTE_BUNDLE_ID": "local.md-notes.test", "MDNOTE_APP_NAME": "MD 批注 Test", "GIT_CONFIG_NOSYSTEM": "1", **({"LANG": self.lang} if self.lang else {})}
         self.md = t / "课程 I" / "笔记.md"
         self.md.parent.mkdir()
         self.md.write_text((ROOT / "tests/sample.md").read_text(encoding="utf-8"), encoding="utf-8")
@@ -230,6 +260,33 @@ class Install(Base):
         self.assertEqual(self.sh("status")[0], 1)
         self.assertNotEqual(self.sh("rollback")[0], 0)
         self.assertEqual([n for n in os.listdir(self.home) if n != "Library"], [], "不该往家目录里装任何东西")      # Library：有的 Python 自己会建缓存
+
+    def test_an_abort_halfway_is_not_reported_as_success(self):
+        """bash 3.2 因为「没有这个变量」中途停下时，收尾那一步看到的退出码是 0。不能照着报成功。"""
+        s = self.src / "install.sh"
+        t = s.read_text(encoding="utf-8")
+        self.assertEqual(t.count("\n    prune\n"), 1)
+        s.write_text(t.replace("\n    prune\n", '\n    say "$NO_SUCH_NAME"\n'), encoding="utf-8")
+        rc, out = self.sh()
+        self.assertIn("unbound variable", out)
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual([n for n in os.listdir(self.lib / "releases") if n.startswith(".")], [])
+
+    def test_uninstall_does_not_stop_a_program_that_only_mentions_us(self):
+        """别的程序的命令行里提到了装的位置和 serve（比如给 AI 的一句话）：不是我们的服务，卸载时不能停它。"""
+        self.assertEqual(self.sh()[0], 0)
+        cur = self.lib / "current"
+        talk = [f"看看 {cur}/mdnote_server.py and how it can serve pages", f"运行 {cur}/mdnote.py serve 试试", f"{cur}/mdnote.py serve"]
+        code = "import socket, sys, time; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); time.sleep(120)"
+        quiet = "import time; time.sleep(120)"
+        others = [subprocess.Popen([sys.executable, "-c", c, x]) for c, x in ((code, talk[0]), (code, talk[1]), (quiet, talk[2]))]
+        self.procs += others
+        mine = self.serve(self.link, free_port(), self.tmp / "data2")
+        rc, out = self.sh("uninstall")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(until(lambda: mine.poll() is not None), "真的服务，不管在哪个端口都要停")
+        time.sleep(0.3)
+        self.assertEqual([p.poll() for p in others], [None] * 3)
 
     def test_keeps_three_newest_and_what_is_in_use(self):
         names = []
@@ -501,6 +558,13 @@ class App(Base):
         self.assertEqual(rc, 0, out)
         self.assertFalse(stale.exists())
         self.assertTrue(live.exists() and self.app.exists())
+        stale.mkdir()                                            # 装到一半断了，接着就卸载：半成品也要一起收走
+        link = self.link.with_name(f"mdnote.new.{dead.pid}")
+        os.symlink("x", link)
+        rc, out = self.sh("uninstall")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(stale.exists() or link.is_symlink())
+        self.assertTrue(live.exists())
 
     def test_unchanged_app_is_not_even_rebuilt_when_build_sh_can_tell(self):
         builds = lambda: len((self.src / "app/builds").read_text().split())
@@ -535,15 +599,109 @@ class App(Base):
         self.assertFalse(self.app.exists())
         self.assertEqual(self.cli("--version"), core.VERSION)     # 命令照样装好了
 
+    def test_a_failed_build_is_reported_and_the_old_app_stays(self):
+        self.assertEqual(self.sh()[0], 0)
+        (self.src / "app/build.sh").write_text("#!/bin/bash\necho 编译不过 >&2\nexit 1\n", encoding="utf-8")
+        self.change(mark="B")
+        rc, out = self.sh()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("没有构建成功", out)
+        self.assertIn("装好了：", out)
+        self.assertIn("Python：", out)
+        self.assertTrue(self.app.exists())
+
     def test_someone_elses_app_is_left_alone(self):
-        (self.app / "Contents").mkdir(parents=True)
-        (self.app / "Contents/Info.plist").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>别的</string></dict></plist>\n', encoding="utf-8")
+        exe = foreign_app(self.app)
+        running = subprocess.Popen([str(exe)])                   # 它还开着：说了没有动它，就真的不能让它退出
+        self.procs.append(running)
+        time.sleep(0.3)
         rc, out = self.sh()
         self.assertEqual(rc, 1, out)
         self.assertIn("不是这个工具装的应用", out)
-        self.assertEqual(os.listdir(self.app / "Contents"), ["Info.plist"])
-        self.sh("uninstall")
+        self.assertNotIn("重新打开", out)
+        self.assertEqual(sorted(os.listdir(self.app / "Contents")), ["Info.plist", "MacOS"])
+        self.assertIsNone(running.poll())
+        rc, out = self.sh("uninstall")
+        self.assertIn("不是这个工具装的应用", out)
         self.assertTrue(self.app.exists())
+        self.assertIsNone(running.poll())
+
+    def test_two_installations_sharing_one_app_folder(self):
+        """两处安装，应用放在同一个文件夹里：后来的那一处装、更新、卸载，都不停、不换、不删前一处的应用和服务。"""
+        self.assertEqual(self.sh()[0], 0)
+        running = subprocess.Popen([str(self.app / "Contents/MacOS/MDNotes")])
+        self.procs.append(running)
+        pid = self.service()
+        second = {"MDNOTE_PREFIX": str(self.tmp / "第二处")}
+        for args in ((), ("status",), ("uninstall",)):
+            rc, out = self.sh(*args, **second)
+            self.assertEqual(rc, 1 if not args else 0, out)
+            self.assertIn("没有动它" if args != ("status",) else "指向别处", out)
+            self.assertEqual((running.poll(), gone(pid)), (None, False), out)
+            self.assertEqual(self.plist("MDNoteScript"), str(self.lib / "current/mdnote.py"))
+        self.assertFalse((self.tmp / "第二处/lib/md-notes").exists())
+        rc, out = self.sh("uninstall")                            # 自己那一处卸载，照常全部收走
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.app.exists())
+        self.assertTrue(until(lambda: running.poll() is not None) and until(lambda: gone(pid)))
+
+    def test_app_from_the_1_2_layout_is_taken_over(self):
+        """1.2 的应用直接指着源码文件夹：安装时接过来（停掉、换成新的）；没装过就卸载，不去动它。"""
+        old = self.tmp / "旧 old"
+        shutil.copytree(self.src, old)
+        exe = foreign_app(self.app, str(old / "mdnote.py"))
+        running = subprocess.Popen([str(exe)])
+        self.procs.append(running)
+        time.sleep(0.3)
+        rc, out = self.sh("uninstall")
+        self.assertEqual((rc, running.poll(), exe.exists()), (0, None, True), out)
+        self.assertIn("没有动它", out)
+        rc, out = self.sh()
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(until(lambda: running.poll() is not None))
+        self.assertEqual(self.plist("MDNoteScript"), str(self.lib / "current/mdnote.py"))
+
+    def test_the_port_chosen_once_is_kept(self):
+        """装的时候换过端口，以后不写 MDNOTE_PORT 也还是那一个：看状态、更新都照它来，应用不会悄悄换回默认的端口。"""
+        self.assertEqual(self.sh()[0], 0)
+        mark = self.app / "Contents/还是原来那个"
+        mark.write_text("x")
+        self.assertIn(f"端口 {self.port}", self.sh("status", drop=("MDNOTE_PORT",))[1])
+        self.change(mark="B")
+        rc, out = self.sh(drop=("MDNOTE_PORT",))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(mark.exists(), out)
+        self.assertEqual(self.plist("MDNotePort"), str(self.port))
+
+    def test_app_built_from_the_source_folder_never_touches_the_real_records(self):
+        """直接在源码文件夹里构建的应用、又没有设 MDNOTE_DATA：不启动服务，也不去建记录文件夹和日志。只编译 Server.swift，没有窗口。"""
+        app = self.tmp / "Guard.app/Contents"
+        (app / "MacOS").mkdir(parents=True)
+        (self.src / ".git").mkdir()
+        (app / "Info.plist").write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>local.md-notes.test</string><key>LSBackgroundOnly</key><true/>'
+                                        f'<key>MDNoteScript</key><string>{self.src}/mdnote.py</string><key>MDNotePython</key><string>{sys.executable}</string></dict></plist>\n', encoding="utf-8")
+        main = self.tmp / "main.swift"
+        main.write_text("import Foundation\nlet s = Server()\ns.ensure { ok in print(ok, s.reason); s.stopOwn(); exit(0) }\nRunLoop.main.run(until: Date().addingTimeInterval(40))\n", encoding="utf-8")
+        subprocess.run(["swiftc", "-swift-version", "5", "-o", str(app / "MacOS/Guard"), str(main), str(ROOT / "app/Server.swift")], check=True, capture_output=True, text=True)
+        env = {k: v for k, v in self.env.items() if k != "MDNOTE_DATA"} | {"MDNOTE_APP_PREFS": str(self.tmp / "prefs.plist")}
+        r = subprocess.run([str(app / "MacOS/Guard")], env=env, capture_output=True, text=True, timeout=60)
+        self.assertIn("false 这个应用是直接在源码文件夹里构建的", r.stdout + r.stderr)
+        self.assertFalse((self.home / ".local").exists())
+
+
+class InstallNoLang(Base):
+    """没有 LANG 时（自动运行的程序里常这样）最要紧的那一项。"""
+    lang = ""
+    test_install_update_rollback_uninstall = Install.test_install_update_rollback_uninstall
+
+
+@unittest.skipUnless(shutil.which("cc") and shutil.which("swiftc"), "没有编译器")
+class AppNoLang(App):
+    lang = ""
+
+
+for _name in [n for n in dir(App) if n.startswith("test_") and n not in ("test_app_is_replaced_only_when_its_inputs_change", "test_a_failed_build_is_reported_and_the_old_app_stays")]:
+    setattr(AppNoLang, _name, None)                              # 其余的不用两种都跑
 
 
 if __name__ == "__main__":

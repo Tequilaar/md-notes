@@ -128,6 +128,9 @@ STATE_MSG = {
 }
 
 
+AWAY = "批注文件是一个链接，指到了别的文件夹里的「{}」，所以不往里写。请把真正的批注文件放到 MD 旁边，换掉这个链接"
+
+
 def read_bytes(path: Path) -> bytes:
     s = file_state(path)
     if s != "ok":
@@ -423,6 +426,26 @@ def on_disk(p: Path) -> Path:
     return home / (same[0] if len(same) == 1 else p.name)
 
 
+RECORDS = ("comment", "suggest", "add", "merged", "refused", "reply", "edit", "short", "del", "ask", "tag", "state", "anchor", "decide", "mode", "look", "lookoff")
+
+
+def well_formed(e) -> bool:
+    """一行记录的样子对不对：缺了要用的东西，或者该是文字的不是文字，就当作坏行。不认识的种类（以后的版本写的）照样放行。"""
+    if not (isinstance(e, dict) and isinstance(e.get("id"), str) and isinstance(e.get("t"), str)):
+        return False
+    t, text = e["t"], lambda *ks: all(isinstance(e.get(k), str) for k in ks)
+    if t not in RECORDS:
+        return True
+    a, step = e.get("anchor"), e.get("step")
+    return (text("by", "at")
+            and all(isinstance(e[k], str) for k in ("unit", "text", "old", "new") if k in e)
+            and all(isinstance(e.get(k), (str, type(None))) for k in ("to", "re", "base", "why", "was", "kind", "module", "src"))
+            and (a is None or isinstance(a, dict) and isinstance(a.get("quote"), str) and all(isinstance(a[k], str) for k in ("pre", "suf", "view") if k in a))
+            and (not step or isinstance(step, list) and len(step) == 2 and all(isinstance(x, str) for x in step))
+            and (t != "suggest" or text("unit") and (e.get("kind") == "delete" or text("old", "new")))
+            and (t != "add" or text("kind", "unit", "title", "text")))
+
+
 class Doc:
     def __init__(self, path: str | Path):
         p = on_disk(Path(os.path.realpath(os.path.expanduser(str(path)))))
@@ -516,9 +539,9 @@ class Doc:
                     continue
                 try:
                     e = json.loads(line.decode("utf-8"))
-                    if not (isinstance(e, dict) and isinstance(e.get("id"), str) and isinstance(e.get("t"), str)):
+                    if not well_formed(e):
                         raise ValueError
-                except ValueError:
+                except (ValueError, RecursionError):
                     bad.append(f"{p.name} 第 {n} 行读不出来，已跳过并原样保留")
                     continue
                 if e["id"] in seen:
@@ -531,10 +554,23 @@ class Doc:
         out = [e for _, e in sorted(enumerate(out), key=lambda x: (str(x[1].get("at", "")), x[0]))]
         return out, bad
 
+    def log_away(self) -> str | None:
+        """批注文件是链接、又指到 MD 所在的文件夹外面去了：返回它指着哪里。指着同一个文件夹里的不算。"""
+        if not self.log.is_symlink():
+            return None
+        to = os.path.realpath(self.log)
+        return None if os.path.dirname(to) == os.path.realpath(self.path.parent) else to
+
+    def log_here(self) -> None:
+        """往批注文件里写之前：指到别处的链接不写，免得把一行批注加到不相干的文件末尾。"""
+        if (to := self.log_away()):
+            raise NoteError(AWAY.format(to), 409)
+
     def append(self, *events: dict) -> None:
         """追加。先补上可能缺的换行，这样写到一半断掉的最后一行不会连累新的一行。"""
         if not events:
             return
+        self.log_here()
         if self.log.exists() and file_state(self.log) != "ok":
             raise NoteError("批注文件现在读不了，先不写入：" + STATE_MSG[file_state(self.log)], 409)
         data = b"".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace") + b"\n" for e in events)
@@ -565,8 +601,9 @@ class Doc:
             for line in p.read_bytes().split(b"\n"):
                 try:
                     e = json.loads(line)
-                    have[e["id"]] = e
-                except (ValueError, KeyError, TypeError):
+                    if well_formed(e):                         # 早先抄下来的坏行不算「少了」
+                        have[e["id"]] = e
+                except (ValueError, RecursionError):
                     pass
         ids = {e["id"] for e in events}
         new = [e for e in events if e["id"] not in have]

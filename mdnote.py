@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """mdnote：MD 批注。
 
-给用户：  mdnote open [文件.md]        打开网页
+给用户：  mdnote open [文件.md]        打开页面
 给 AI：   mdnote todo 文件.md          看有哪些事要做
           mdnote show 文件.md [段]     看正文（带批注）
-          mdnote reply 编号 …          其余见 mdnote --help
+          mdnote reply 文件.md 编号    回答一条批注（还要写上 --by claude 或 --by codex）
+其余的命令：mdnote --help
 长内容一律从标准输入读，用带引号的 heredoc（<<'EOF'），这样 $ 和反斜杠不会被 shell 改掉。
 """
 from __future__ import annotations
@@ -43,8 +44,31 @@ def ping(port: int, timeout: float = 0.6) -> dict | None:
         return None
 
 
+def app_info() -> dict:
+    """装着的应用的 Info.plist。应用不在、只拷了半截、里面的文件读不懂：都当作没装，给一个空的。"""
+    import plistlib
+    try:
+        with open(APP / "Contents/Info.plist", "rb") as f:
+            d = plistlib.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def app_port() -> int:
+    """装着的应用管的是哪个端口（安装时写进去的）；没装、没写、写得不对，就是默认的那个。"""
+    p = app_info().get("MDNotePort")
+    return p if isinstance(p, int) and 0 < p < 65536 else core.DEFAULT_PORT
+
+
+def usual_port() -> int:
+    """服务该在哪个端口。安装时换过端口的，不用每次都写 MDNOTE_PORT；用别的数据文件夹时，不照应用的来。"""
+    p = os.environ.get("MDNOTE_PORT")
+    return int(p) if p else core.DEFAULT_PORT if os.environ.get("MDNOTE_DATA") else app_port()
+
+
 def running() -> int | None:
-    port = core.read_json(core.data_dir() / "server.json", {}).get("port") or int(os.environ.get("MDNOTE_PORT") or core.DEFAULT_PORT)
+    port = core.read_json(core.data_dir() / "server.json", {}).get("port") or usual_port()
     return port if ping(port) else None
 
 
@@ -52,9 +76,9 @@ def start() -> int:
     port = running()
     if port:
         return port
-    port = int(os.environ.get("MDNOTE_PORT") or core.DEFAULT_PORT)
+    port = usual_port()
     logf = core.ensure_dir(core.data_dir()) / "server.log"
-    if APP.exists() and port == core.DEFAULT_PORT and not os.environ.get("MDNOTE_DATA"):
+    if APP.exists() and port == app_port() and not os.environ.get("MDNOTE_DATA"):
         # 交给「MD 批注」启动：读桌面文件的权限记在它名下，只需要允许一次。
         # 带上 /api/ping 这个地址：应用已经开着时，--quiet 传不进去，系统会当成又点了一次图标、把窗口摆出来；
         # 交一个地址过去就不会。新的应用认得这个地址是「只把服务起起来」；1.2 的应用不认地址，也只是起服务
@@ -72,14 +96,9 @@ def start() -> int:
 
 def window_app(port: int) -> Path | None:
     """这个地址该交给哪个应用的窗口；返回 None 就用默认浏览器。"""
-    import plistlib
-    if not os.environ.get("MDNOTE_APP") and (port != core.DEFAULT_PORT or os.environ.get("MDNOTE_DATA")):
-        return None                                            # 装着的应用管的是默认端口、默认数据文件夹
-    try:
-        with open(APP / "Contents/Info.plist", "rb") as f:
-            return APP if plistlib.load(f).get("MDNoteWindow") else None      # 1.2 的应用没有窗口，也不认地址
-    except Exception:                                          # 应用不在、只拷了半截、里面的文件读不懂：都当作没装
-        return None
+    if not os.environ.get("MDNOTE_APP") and (port != app_port() or os.environ.get("MDNOTE_DATA")):
+        return None                                            # 装着的应用只管它自己的那个端口、默认的数据文件夹
+    return APP if app_info().get("MDNoteWindow") else None     # 1.2 的应用没有窗口，也不认地址
 
 
 def cmd_open(a) -> int:
@@ -235,6 +254,8 @@ def cmd_todo(a) -> int:
                   "不是的话，请用户在网页最上面点「就从现在这一版开始」。"
                   + "".join(f"\n  可能是从这里来的（文件名一样，内容对不上，工具拿不准）：{x['path']}。用户确认是它，才运行 mdnote moved --changed 旧路径 新路径" if x.get("unsure")
                             else f"\n  看起来是从这里来的：{x['path']}" for x in n["from"]))
+        elif n["kind"] == "lost":                                  # 只说，不补：补回来是往批注文件里写，要用户自己点
+            print(f"注意：文件旁边的批注文件里少了 {n['n']} 条以前的记录，上面列出来的可能不全。这台电脑上还有一份。请用户打开页面，在最上面点「补回来」；命令行不会自己补。")
     return 0
 
 
@@ -410,6 +431,9 @@ def cmd_export(a) -> int:
 
 
 def main(argv=None) -> int:
+    data = os.environ.get("MDNOTE_DATA")
+    if data and not os.path.isabs(data):                           # 写成相对路径的先补成完整的：服务在家目录里启动，不然它用的就是另一个文件夹
+        os.environ["MDNOTE_DATA"] = os.path.abspath(data)
     p = argparse.ArgumentParser(prog="mdnote", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=core.VERSION, help="版本号")
     s = p.add_subparsers(dest="cmd", required=True, metavar="命令")
@@ -428,7 +452,7 @@ def main(argv=None) -> int:
     q.add_argument("--no-browser", action="store_true", help="什么都不打开，只确认服务在跑并打印地址")
     cmd("stop", cmd_stop, "停止服务", file=False)
     q = cmd("serve", cmd_serve, "在前台运行服务", file=False)
-    q.add_argument("--port", type=int, default=int(os.environ.get("MDNOTE_PORT") or core.DEFAULT_PORT))
+    q.add_argument("--port", type=int, default=usual_port())
     cmd("status", cmd_status, "有几条等用户看（只读，不启动服务）", file=False).add_argument("--json", action="store_true")
     cmd("todo", cmd_todo, "列出等回答的批注和被退回的建议")
     q = cmd("show", cmd_show, "看有哪些段；带上段名就看这一段的正文和批注")

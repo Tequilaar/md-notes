@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -36,6 +37,8 @@ JSC = ("/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Hel
        "/System/Library/Frameworks/JavaScriptCore.framework/Helpers/jsc")
 CHROME = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 IMG_MAX = 25 * 1024 * 1024
+TOTAL_MAX = 200 * 1024 * 1024                                   # 一次导出里，图片和图一共能占多大：同一张用了几次就算几次
+SVG_SECONDS = 60                                               # 一次导出里，检查 SVG 图片一共能花多久
 MIME = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 IMG_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".svg")
 SOLUTIONS = ("fold", "show", "hide")
@@ -184,14 +187,19 @@ def svg_value(v: str, pre: str) -> str | None:
     """SVG 里画图用的属性值（坐标、颜色、变换）。"""
     if len(v) > 4_000_000 or re.search(r"[<>\"'`\\\x00-\x08\x0b\x0c\x0e-\x1f]", v):
         return None
-    if any(f.lower() not in SVG_FUNCS for f in re.findall(r"([A-Za-z-]*)\s*\(", LOCAL.sub("", v))):
-        return None
+    for x in LOCAL.sub("", v).split("(")[:-1]:                 # 每个左括号前面的名字。值可能有几 MB：只看最后几个字，不从头一遍遍找
+        if re.search(r"[A-Za-z-]*\Z", x.rstrip()[-40:])[0].lower() not in SVG_FUNCS:
+            return None
     return LOCAL.sub(lambda m: f"url(#{pre}{m[1]})", v)
 
 
 def css_ok(css: str) -> bool:
-    """SVG 图片文件里自带的 <style>：不引用任何地址才留。"""
-    return len(css) < 200_000 and not re.search(r"@import|@font-face|@namespace|expression\s*\(|javascript:|\\|<|url\(\s*(?!#)", css, re.I)
+    """SVG 图片文件里自带的 <style>：不引用任何地址才留。有的函数（image-set 一类）里直接写一串带引号的地址，不用 url( 也算。
+    写文件之前的那一遍检查也先在这里过一次：它不认的，只去掉这一块样式，不能让整个导出停下。"""
+    last = _Audit()
+    return (len(css) < 200_000 and not re.search(r"@import|@font-face|@namespace|expression\s*\(|javascript:|\\|<|url\(\s*(?!#)|(?:image-set|image|cross-fade|src)\s*\(", css, re.I)
+            and not any(re.search(r"//|^.\s*[a-z][a-z0-9+.-]+:\S", s, re.I) for s in re.findall(r"\"[^\"\n]*|'[^'\n]*", css))
+            and not (last.css(esc(css), "") or last.bad))
 
 
 class Ctx:
@@ -203,6 +211,7 @@ class Ctx:
         self.rows = None if r.get("rows") is None else set(r["rows"])
         self.pre, self.figs, self.imgs, self.n = r.get("pre") or "", {}, {}, 0
         self.lost_figs, self.lost_imgs = 0, 0
+        self.size, self.left = 0, SVG_SECONDS                  # 图片和图已经放进去多少；检查 SVG 图片还剩多少秒
         self.outside, self.cut = [], []                        # 从文件夹以外拿的图片；被去掉了东西的 SVG 图片
 
     def figure(self, code: str) -> tuple[str, str]:
@@ -210,15 +219,26 @@ class Ctx:
             self.figs[code] = draw(code, self.pre)
         return self.figs[code]
 
+    def room(self, n: int) -> None:
+        """又要放进去 n 个字。太大就整个停下：文件是在服务里拼出来的，不能把内存吃光。"""
+        self.size += n
+        if self.size > TOTAL_MAX:
+            raise NoteError(f"图片加起来超过 {TOTAL_MAX // 1024 // 1024} MB，所以没有导出。同一张图片用了几次就算几次，请减少或者换小一点的", 413)
+
     def image(self, rel: str) -> tuple[str | None, str]:
         if rel not in self.imgs:
+            t0 = time.monotonic()
             try:
-                uri, far, cut = image(self.dir, rel)
+                uri, far, cut = image(self.dir, rel, self.left)
                 self.imgs[rel] = (uri, "")
                 self.outside += [rel] if far else []
                 self.cut += [rel] if cut else []
             except (NoteError, OSError) as e:
                 self.imgs[rel] = (None, f"图片没有放进来：{rel}（{e if isinstance(e, NoteError) else e.strerror or e}）")
+            except ValueError:                                 # 名字里有 %00 一类：系统不认这样的路径
+                self.imgs[rel] = (None, f"图片没有放进来：{rel}（名字里有不能用的字）")
+            if is_svg(self.dir, rel):                          # 按最后指的那个文件算，不按名字怎么写（deep.svg/. 也是它）
+                self.left -= time.monotonic() - t0
         return self.imgs[rel]
 
 
@@ -239,6 +259,7 @@ class Clean(HTMLParser):
         self.out, self.stack, self.units = [], [], []
         self.drop = self.svg = self.leaf = self.floor = 0
         self.win = self.cap = None
+        self.until = None                                      # 到这个时刻还没检查完就停下（只有别人给的 SVG 图片文件用）
         self.cut = set()                                       # 去掉了哪些会让图变样的东西（LOOKS）
 
     def run(self, text: str) -> str:
@@ -255,6 +276,11 @@ class Clean(HTMLParser):
         self._flush()
         self._close(0)
         return "".join(self.out)
+
+    def _late(self) -> None:
+        """每读到一个标签、一截字都看一眼时间。坏的 SVG 能让解析器每走一步都把后面全部再读一遍，几百 KB 就要跑几个小时。"""
+        if self.until is not None and time.monotonic() > self.until:
+            raise NoteError("检查这张 SVG 花的时间太长，已停下")
 
     def _flush(self) -> None:
         self.close()                                           # 读到一半的（没写完的标签、注释）到此为止，不带到下一截
@@ -304,11 +330,13 @@ class Clean(HTMLParser):
         self._start(tag, attrs, True)
 
     def handle_endtag(self, tag):
+        self._late()
         for i in range(len(self.stack) - 1, self.floor - 1, -1):
             if self.stack[i]["in"] == tag:
                 return self._close(i)
 
     def handle_data(self, data):
+        self._late()
         if self.cap is not None:
             self.cap.append(data)
         elif self.drop or (self.mode != "html" and not self.svg):
@@ -340,6 +368,7 @@ class Clean(HTMLParser):
 
     # -- 每个标签
     def _start(self, tag: str, attrs: list, closed: bool) -> None:
+        self._late()
         a = {}
         for k, v in attrs:
             a.setdefault(k, v or "")
@@ -444,6 +473,7 @@ class Clean(HTMLParser):
             kind = "svg" if body.startswith("<svg") else "bad"
             body = body if kind == "svg" else "画出来的内容认不出来"
         if kind == "svg":
+            self.ctx.room(len(body))
             self.out.append(body)
         else:
             self.ctx.lost_figs += 1
@@ -460,6 +490,7 @@ class Clean(HTMLParser):
             uri = a.get("src", "") if DATA_IMG.fullmatch(a.get("src", "")) else None
             why = "有一张图片的写法不认识，没有放进来"
         if uri:
+            self.ctx.room(len(uri))
             self.out.append(f'<img src="{esc(uri)}" alt="{esc(a.get("alt", ""))}"' + (' class="hl">' if hl else ">"))
         else:
             self.ctx.lost_imgs += 1
@@ -511,10 +542,22 @@ def draw(code: str, pre: str) -> tuple[str, str]:
         return "bad", f"图存不下来：{e.strerror or e}"
 
 
-def image(folder: Path, rel: str) -> tuple[str, bool, bool]:
+def resolved(folder: Path, rel: str) -> Path:
+    """正文里写的图片名字，最后指的是哪个文件。"""
+    return Path(os.path.realpath(folder / (rel[7:] if rel.startswith("file://") else rel)))
+
+
+def is_svg(folder: Path, rel: str) -> bool:
+    try:
+        return resolved(folder, rel).suffix.lower() == ".svg"
+    except ValueError:                                         # 名字里有 %00 一类
+        return False
+
+
+def image(folder: Path, rel: str, seconds: float = SVG_SECONDS) -> tuple[str, bool, bool]:
     """正文里引用的一张图片 →（data: 地址，是不是从 MD 所在的文件夹以外拿的，是不是去掉了会让它变样的东西）。
     只认真正的图片：按内容认，不按文件名。"""
-    p = Path(os.path.realpath(folder / (rel[7:] if rel.startswith("file://") else rel)))
+    p = resolved(folder, rel)
     far = Path(os.path.realpath(folder)) not in p.parents
     if p.suffix.lower() not in IMG_EXT:
         raise NoteError("不是支持的图片格式")
@@ -535,7 +578,11 @@ def image(folder: Path, rel: str) -> tuple[str, bool, bool]:
         return f"data:{MIME[ext]};base64," + base64.b64encode(data).decode(), far, False
     if p.suffix.lower() == ".svg":                             # SVG 能带脚本、能引用外面的东西：过一遍清单再放进去
         c = Clean(mode="file")
-        svg = c.run(data.decode("utf-8", "replace"))
+        c.until = time.monotonic() + seconds
+        try:
+            svg = c.run(data.decode("utf-8", "replace"))
+        except (AssertionError, NotImplementedError):          # 有的写法（<![ 后面跟着不认识的字）Python 的解析器自己会报错
+            raise NoteError("内容不是能认出来的图片")
         if svg.startswith("<svg"):
             return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8", "replace")).decode(), far, bool(c.cut)
     raise NoteError("内容不是能认出来的图片")
@@ -587,6 +634,9 @@ class _Audit(HTMLParser):
         for m in re.finditer(r"url\(\s*([^)]{0,30})", s, re.I):
             if not m[1].startswith(("data:font/woff2;base64,", "#")):
                 self.bad.append(f"{where} 里有外面的地址 {m[0][:40]}")
+        t = htmllib.unescape(s)                                # SVG 文件里的 <style>，引号写成 &quot; 也还是引号
+        if re.search(r"image-set\(|cross-fade\(|(?<![\w-])(?:image|src)\(|[\"']\s*(?:[a-z][a-z0-9+.-]*:)?//", t, re.I):
+            self.bad.append(f"{where} 里有不用 url 写的地址")
         if re.search(r"@import|expression\s*\(|javascript:|(?<![\w-])behavior\s*:|-moz-binding", s, re.I):
             self.bad.append(f"{where} 里有不该有的写法")
 
@@ -663,7 +713,9 @@ def build(d: Doc, o: dict, when: dt.datetime | None = None, use: str = "") -> di
     codes = list(dict.fromkeys(htmllib.unescape(m) for m in re.findall(r'<figure class="tikz"[^>]* data-code="([^"]*)"', r["body"])))
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:      # 图先画好（画过的有缓存），两张两张地画
         ctx.figs = dict(zip(codes, pool.map(lambda c: draw(c, ctx.pre), codes)))
-    body, toc = Clean(ctx).run(r["body"]), Clean(Ctx()).run(r["toc"])
+    body, side = Clean(ctx).run(r["body"]), Ctx(d.path.parent)
+    side.imgs, side.size = ctx.imgs, ctx.size                  # 目录里也会有图片（标题里写着的）：用正文已经读好的，大小接着算
+    toc = Clean(side).run(r["toc"])
     used = set(re.findall(r"[\w-]+", " ".join(re.findall(r' class="([^"]*)"', body + toc))))
     kept, total = r["items"]
     words = [f"<b>{esc(d.path.name)}</b>", f"{when:%Y-%m-%d %H:%M} 导出", "MD 批注 " + core.VERSION]

@@ -18,12 +18,13 @@
 #   MDNOTE_APPDIR     应用放在哪里，默认 /Applications
 #   MDNOTE_NO_APP=1   不装应用，只装命令
 #   MDNOTE_PYTHON     用哪个 python3（要 3.9 或更新）；不写就自己找
-#   MDNOTE_PORT       服务的端口，默认 8802
+#   MDNOTE_PORT       服务的端口。不写时：装着的应用用的是哪个就还用哪个，没有装应用就是 8802
 #   MDNOTE_APP_NAME   应用的名字，默认「MD 批注」（app/build.sh 也认这个变量）
 # 只碰 MDNOTE_PREFIX 和 MDNOTE_APPDIR 里面的东西：只停从这两处启动的应用和服务，别处正在运行的不动。
 [ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"         # 用别的 shell 运行的（zsh install.sh 之类）：换成 bash 再来
 set +o posix                                                   # 写成 sh install.sh 时，bash 处在「sh 模式」，下面有几处写法它那时不认
 set -euo pipefail
+# 变量后面紧跟着中文或全角标点时，一律写成 ${名字}：系统自带的 bash 3.2 在 UTF-8 的终端里会把后面那个字的头一个字节也当成名字的一部分，然后报「没有这个变量」
 
 # 写成相对路径的（MDNOTE_PREFIX=out 之类）先补成完整的：链接和应用里记的都得是完整路径，不然换个文件夹就找不到了
 abs() { local p=$1; case "$p" in /*) ;; *) p="$PWD/$p" ;; esac; while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done; printf '%s' "$p"; }
@@ -190,45 +191,79 @@ prune() {                                                      # 留最新的三
 
 add_root() { [ -n "$1" ] && ROOTS+=("$1"); return 0; }
 
+# 应用的位置上放着的是谁的。none 没有；mine 这一处装的（或者命令链接指着的 1.2 那一份）；old 1.2 那种直接指着源码文件夹的，还有原来那一处已经不在了的；
+# other 另一处安装的，那一处还在；foreign 不是这个工具的应用。old 只有安装时才接过来，other 和 foreign 不停、不换、不删。
+other_install() { case "$1" in "$LIB"/*) return 1 ;; */lib/md-notes/current/mdnote.py) [ -f "$1" ] && [ "$(phys "$1")" != "$(phys "$CUR/mdnote.py" || true)" ] ;; *) return 1 ;; esac; }
+app_kind() {
+    local t real
+    [ -e "$APP" ] || { printf none; return 0; }
+    t=$(plist "$APP/Contents/Info.plist" MDNoteScript)
+    [ -n "$t" ] || { printf foreign; return 0; }
+    real=$( [ -d "$LIB" ] && cd "$LIB" && pwd -P || printf '%s' "$LIB" )
+    case "$t" in "$LIB"/*|"$real"/*) printf mine; return 0 ;; esac
+    case "$(phys "$t" || true)" in "$real"/*) printf mine; return 0 ;; esac
+    if other_install "$t"; then printf other; elif [ "$t" = "$(target "$LINK")" ]; then printf mine; else printf old; fi
+}
+APP_IS=none
+
 # 哪些路径算「从这里装的」：lib 文件夹里的、命令链接、还有换版本以前链接和应用指着的那个脚本（1.2 是直接指着源码文件夹的）。
+# 顺便记下应用是谁的（APP_IS），没有写 MDNOTE_PORT 时端口也照装着的应用来。note_roots uninstall：卸载时不接管 old 那一种，当作别人的。
 note_roots() {
     local t
     ROOTS=("$LIB/" "$LINK ")
     [ -d "$LIB" ] && add_root "$(cd "$LIB" && pwd -P)/"
     t=$(target "$LINK")
-    if [ -n "$t" ] && [ "$(basename "$t")" = mdnote.py ]; then add_root "$t "; add_root "$(phys "$t" || true) "; fi
+    if [ -n "$t" ] && [ "$(basename "$t")" = mdnote.py ] && ! other_install "$t"; then add_root "$t "; add_root "$(phys "$t" || true) "; fi
     if [ "${MDNOTE_NO_APP:-}" != 1 ]; then
-        t=$(plist "$APP/Contents/Info.plist" MDNoteScript)
+        APP_IS=$(app_kind)
+        if [ "$APP_IS" = old ] && [ "${1:-}" = uninstall ]; then APP_IS=other; fi
+        if [ "$APP_IS" = mine ] && [ -z "${MDNOTE_PORT:-}" ]; then
+            t=$(plist "$APP/Contents/Info.plist" MDNotePort)
+            case "$t" in ""|*[!0-9]*) ;; *) PORT=$t ;; esac
+        fi
+        case "$APP_IS" in mine|old) t=$(plist "$APP/Contents/Info.plist" MDNoteScript) ;; *) t="" ;; esac
         if [ -n "$t" ] && [ "$(basename "$t")" = mdnote.py ]; then add_root "$t "; add_root "$(phys "$t" || true) "; fi
     fi
 }
 
-is_ours() {                                                    # $1 = 进程号：它的命令行里有没有上面那些路径
+is_ours() {                                                    # $1 = 进程号：它的命令行里有没有上面那些路径，后面跟着 serve
     local cmd r
     cmd=$(ps_ -ww -o command= -p "$1" 2>/dev/null) || return 1
     for r in "${ROOTS[@]}"; do
         case "$r" in " "|"") continue ;; esac
-        case "$cmd " in *"$r"*) return 0 ;; esac
+        case "$cmd " in *"$r"*serve*) return 0 ;; esac
     done
     return 1
 }
 
 listener() { /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
 
-app_pids() {                                                   # 从 $APP 里启动的应用进程
+app_pids() {                                                   # 从 $APP 里启动的应用进程。那个应用是别人的，就一个也不算
     local a b pid comm
-    [ "${MDNOTE_NO_APP:-}" = 1 ] && return 0
+    case "$APP_IS" in mine|old) ;; *) return 0 ;; esac
     a="$APP/Contents/MacOS/"; b="$(phys "$APP" 2>/dev/null || printf '%s' "$APP")/Contents/MacOS/"
     ps_ -axww -o pid=,comm= | while read -r pid comm; do
         case "$comm" in "$a"*|"$b"*) printf '%s\n' "$pid" ;; esac
     done
 }
 
-lib_servers() {                                                # 从 $LIB 里启动、还在运行的服务（不管哪个端口）
+lib_servers() {                                                # 从 $LIB 里启动、还在运行的服务（不管哪个端口）。只看命令行里有没有这些字，可能多算：清理时宁可多留，要停的看 own_servers
     local real pid cmd
     real=$( [ -d "$LIB" ] && cd "$LIB" && pwd -P || printf '%s' "$LIB" )
     ps_ -axww -o pid=,command= | while read -r pid cmd; do
         case "$cmd" in *"$LIB/"*" serve"*|*"$real/"*" serve"*|*"$LINK serve"*) printf '%s\n' "$pid" ;; esac
+    done
+}
+
+own_servers() {                                                # 上面那些里面真的是服务的：命令行以「mdnote.py serve」加端口结尾，而且正在听一个端口。命令行里只是提到这几个字的别的程序不算
+    local pid cmd
+    for pid in $(lib_servers); do
+        cmd=$(ps_ -ww -o command= -p "$pid" 2>/dev/null || true)
+        case "$cmd" in *"/mdnote.py serve"*) cmd=${cmd##*"/mdnote.py serve"} ;; *"$LINK serve"*) cmd=${cmd##*"$LINK serve"} ;; *) continue ;; esac
+        case "$cmd" in ""|" --port"[\ =]*) ;; *) continue ;; esac
+        case "${cmd#" --port"?}" in *[!0-9]*) continue ;; esac
+        [ -n "$(/usr/sbin/lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN -t 2>/dev/null || true)" ] || continue
+        printf '%s\n' "$pid"
     done
 }
 
@@ -250,14 +285,14 @@ stop_old() {
     local pid
     for pid in $(app_pids); do
         WAS_APP=1; STOPPED=1
-        stop_pid "$pid" || warn "注意：应用「$APP_NAME」没有退出（进程 $pid）。请手动退出它再打开一次"
+        stop_pid "$pid" || warn "注意：应用「${APP_NAME}」没有退出（进程 ${pid}）。请手动退出它再打开一次"
     done
     pid=$(listener)
     if [ -n "$pid" ]; then
         if is_ours "$pid"; then
             STOPPED=1
             if stop_pid "$pid"; then say "原来在运行的服务已经停了（它会先把手头正在写的写完）"
-            else warn "注意：原来的服务没有停下来（进程 $pid）。请退出「$APP_NAME」再打开一次"; fi
+            else warn "注意：原来的服务没有停下来（进程 ${pid}）。请退出「${APP_NAME}」再打开一次"; fi
         else
             say "端口 $PORT 上有一个不是从这里装的程序在运行，没有动它"
         fi
@@ -278,13 +313,13 @@ start_again() {
     [ $WAS_APP = 1 ] && [ -d "$APP" ] || return 0
     if [ -n "${MDNOTE_OPEN_DRYRUN:-}" ]; then say "（演练：没有真的重新打开应用）"; return 0; fi
     # 带上 /api/ping 这个地址：旧应用万一还没退，系统不会把 --quiet 再传进去，只会当成又点了一次图标、把窗口摆出来；交一个地址过去就不会
-    /usr/bin/open -g -a "$APP" "http://127.0.0.1:$PORT/api/ping" --args --quiet || { warn "注意：没能重新打开「$APP_NAME」，请从 Dock 或应用程序里手动打开"; return 0; }
+    /usr/bin/open -g -a "$APP" "http://127.0.0.1:$PORT/api/ping" --args --quiet || { warn "注意：没能重新打开「${APP_NAME}」，请从 Dock 或应用程序里手动打开"; return 0; }
     name=$(basename "$(target "$CUR")")
     for i in $(seq 1 40); do
-        if [ "$(ping_ | field release)" = "$name" ]; then say "「$APP_NAME」已经在后台重新打开，服务用的是新的这一份。点一下 Dock 里的图标，窗口就回来"; return 0; fi
+        if [ "$(ping_ | field release)" = "$name" ]; then say "「${APP_NAME}」已经在后台重新打开，服务用的是新的这一份。点一下 Dock 里的图标，窗口就回来"; return 0; fi
         sleep 0.25
     done
-    warn "注意：「$APP_NAME」重新打开了，但十秒内没有看到新版本的服务。从 Dock 点一下它；还不行就看 ~/.local/share/md-notes/server.log"
+    warn "注意：「${APP_NAME}」重新打开了，但十秒内没有看到新版本的服务。从 Dock 点一下它；还不行就看 ~/.local/share/md-notes/server.log"
 }
 
 # ---------------------------------------------------------------- 应用
@@ -294,6 +329,7 @@ start_again() {
 # 只有装着的应用不存在，或者指纹变了，才换掉装着的：应用是临时签名的，每换一次，系统都可能重新问一遍「允许访问桌面文件夹」。
 BUILT=""
 APP_FAIL=0
+DONE=0
 build_app() {
     local out want got err now
     BUILT=""
@@ -303,9 +339,11 @@ build_app() {
         say "没有找到 swiftc，所以没有装应用；命令行和浏览器照常能用（mdnote open）。想要应用：先运行 xcode-select --install，再运行一次 ./install.sh"
         return 0
     fi
-    if [ -e "$APP" ] && [ -z "$(plist "$APP/Contents/Info.plist" MDNoteScript)" ]; then
-        warn "注意：$(short "$APP") 不是这个工具装的应用，没有动它"; APP_FAIL=1; return 0
-    fi
+    case "$APP_IS" in
+        foreign) warn "注意：$(short "$APP") 不是这个工具装的应用，没有动它"; APP_FAIL=1; return 0 ;;
+        other) warn "注意：$(short "$APP") 是另一处安装的（$(short "$(plist "$APP/Contents/Info.plist" MDNoteScript)")），没有动它。要换成这一处的，先把那一处卸载；想两处都留，用 MDNOTE_APPDIR 换个地方放应用"
+            APP_FAIL=1; return 0 ;;
+    esac
     want="$CUR/mdnote.py"
     # build.sh 支持 hash 的话，先只算指纹：和装着的一样，就连构建都省了
     now=$(MDNOTE_SCRIPT="$want" MDNOTE_PYTHON="$PY" MDNOTE_PORT="$PORT" MDNOTE_APP_NAME="$APP_NAME" /bin/bash "$SRC/app/build.sh" hash 2>/dev/null | tail -n 1) || now=""
@@ -326,7 +364,7 @@ build_app() {
     fi
     got=$(plist "$out/Contents/Info.plist" MDNoteScript)
     if [ "$got" != "$want" ]; then
-        warn "注意：构建出来的应用没有指向装好的那一份（它指向「$got」，应该是「$want」），所以没有装应用。这份 app/build.sh 还不认 MDNOTE_SCRIPT 这个约定"
+        warn "注意：构建出来的应用没有指向装好的那一份（它指向「${got}」，应该是「${want}」），所以没有装应用。这份 app/build.sh 还不认 MDNOTE_SCRIPT 这个约定"
         APP_FAIL=1; return 0
     fi
     BUILT=$out
@@ -374,7 +412,8 @@ cmd_install() {
     find_python
     name=$(release_name)
     mkdir -p "$REL"
-    trap 'rm -rf "$REL/.tmp-$$"' EXIT
+    # 退出码要照实：bash 3.2 遇到「没有这个变量」中途停下时，这里的 $? 是 0，所以另外记着有没有走到最后（DONE）
+    trap 'rc=$?; rm -rf "$REL/.tmp-$$"; [ $rc != 0 ] || [ $DONE = 1 ] || rc=1; exit $rc' EXIT
     sweep
     note_roots
     old=$(target "$CUR")
@@ -395,12 +434,13 @@ cmd_install() {
     prune
     if [ $changed = 1 ]; then say "装好了：MD 批注 $name"; else say "已经是这一版了：MD 批注 $name"; fi
     say "  用的是：$(short "$REL/$name")"
-    say "  Python：$PY（$("$PY" -c 'import sys; print(sys.version.split()[0])')）"
+    say "  Python：${PY}（$("$PY" -c 'import sys; print(sys.version.split()[0])')）"
     [ -L "$LINK" ] && say "  命令：$(short "$LINK")"
     [ -n "$(target "$PREV")" ] && say "  上一版：$(basename "$(target "$PREV")")，要退回去就运行 ./install.sh rollback"
     case ":$PATH:" in *":$PREFIX/bin:"*) ;; *) path_hint ;; esac
     # 第一次装、以前也没有在运行的，没有页面可刷新，就不说这一句
     if { [ $changed = 1 ] || [ $late = 1 ]; } && { [ -n "$old" ] || [ $STOPPED = 1 ]; }; then say "  开着的页面请刷新一下，才会用上新版本"; fi
+    DONE=1
     return $APP_FAIL
 }
 
@@ -440,22 +480,24 @@ cmd_status() {
     ping=$(ping_); v=$(printf '%s' "$ping" | field version); r=$(printf '%s' "$ping" | field release)
     pid=$(listener)
     if [ -z "$v" ] && [ -n "$pid" ]; then say "  服务：没有在运行；端口 $PORT 被别的程序占着"
-    elif [ -z "$v" ]; then say "  服务：没有在运行（端口 $PORT）"
-    elif [ -n "$pid" ] && is_ours "$pid"; then say "  服务：正在运行，版本 $v${r:+（$r）}，端口 $PORT"
+    elif [ -z "$v" ]; then say "  服务：没有在运行（端口 ${PORT}）"
+    elif [ -n "$pid" ] && is_ours "$pid"; then say "  服务：正在运行，版本 $v${r:+（${r}）}，端口 $PORT"
     else say "  服务：端口 $PORT 上有一个 MD 批注在运行（版本 $v${r:+，$r}），不是从这里装的那一份"; fi
 }
 
 cmd_uninstall() {
     local t pid
-    note_roots
+    sweep                                                      # 装到一半被打断留下的半成品也一起收走
+    note_roots uninstall
     stop_old
-    for pid in $(lib_servers); do                              # 文件夹要删了：从里面启动的服务，不管在哪个端口，都先停下
-        stop_pid "$pid" || warn "注意：有一个服务没有停下来（进程 $pid）"
+    for pid in $(own_servers); do                              # 文件夹要删了：从里面启动的服务，不管在哪个端口，都先停下
+        stop_pid "$pid" || warn "注意：有一个服务没有停下来（进程 ${pid}）"
     done
-    if [ "${MDNOTE_NO_APP:-}" != 1 ] && [ -e "$APP" ]; then
-        if [ -n "$(plist "$APP/Contents/Info.plist" MDNoteScript)" ]; then rm -rf "${APP:?}"; say "应用删掉了：$(short "$APP")"
-        else warn "注意：$(short "$APP") 不是这个工具装的应用，没有动它"; fi
-    fi
+    case "$APP_IS" in
+        mine) rm -rf "${APP:?}"; say "应用删掉了：$(short "$APP")" ;;
+        other) warn "注意：应用 $(short "$APP") 指向别处（$(short "$(plist "$APP/Contents/Info.plist" MDNoteScript)")），没有动它" ;;
+        foreign) warn "注意：$(short "$APP") 不是这个工具装的应用，没有动它" ;;
+    esac
     t=$(target "$LINK")
     if [ -L "$LINK" ]; then
         case "$t" in "$LIB"/*) rm -f "$LINK"; say "命令删掉了：$(short "$LINK")" ;; *) warn "注意：$(short "$LINK") 指向别处，没有动它" ;; esac

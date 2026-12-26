@@ -28,6 +28,7 @@ const btn = (label, onclick, cls = '', props = {}) => h('button' + (cls ? '.' + 
 const { toCP, fromCP } = R;                                  /* 服务器按字数，浏览器按 UTF-16 */
 const partOf = k => S.doc.parts.find(p => p.key === k);
 const pad = n => String(n).padStart(2, '0');
+const composing = e => e.isComposing || e.keyCode === 229;      /* 输入法正在用这一下按键。Safari 的引擎里，回车选字的那一下是组完字以后才来的，只认得出 229 */
 function when(iso) {
   const d = new Date(iso), n = new Date();
   if (isNaN(d)) return '';
@@ -49,8 +50,8 @@ function toast(msg, act, fn, ms, end) {
 }
 const clearToasts = () => [...$('#toast').children].forEach(e => e.drop());      /* 换了文件：旧文件的「撤销」不能再点 */
 /* 改了正文以后说一声，带一个「撤销」。只留最近一条；更早的在顶栏一次一次往回撤 */
-function done(msg) { $('#toast').querySelectorAll('[data-u]').forEach(e => e.drop()); const id = S.doc.undo_id, e = toast(msg, '撤销', () => undo(id)); e.dataset.u = id; }
-function undo(id, say) { S.rv.undo = true; return run('/api/undo', { id }, () => { $('#toast').querySelector(`[data-u="${id}"]`)?.drop(); if (say) toast(say); }).finally(() => { S.rv.undo = false; }); }      /* rv.undo：「过标签」开着时，撤销完回到被撤销的那一条 */
+function done(msg, id = S.doc.undo_id) { $('#toast').querySelectorAll('[data-u]').forEach(e => e.drop()); const e = toast(msg, '撤销', () => undo(id)); e.dataset.u = id; }
+function undo(id, say) { S.rv.undo = true; return run('/api/undo', { id }, () => { $('#toast').querySelector(`[data-u="${CSS.escape(id)}"]`)?.drop(); if (say) toast(say); }).finally(() => { S.rv.undo = false; }); }      /* rv.undo：「过标签」开着时，撤销完回到被撤销的那一条 */
 async function call(path, body, raw) {
   let r, j;
   try {
@@ -62,19 +63,44 @@ async function call(path, body, raw) {
   if (!j.ok) throw { msg: j.error || '出错了', status: r.status, ...j };
   return j;
 }
-/* 改动类请求：成功就用返回的新内容刷新页面 */
+/* 服务的答复来得有早有晚。drawn：这一页换过几次内容；opening：打开过几次文件、回过几次首页。
+   问的时候记下 id 和 drawn，答复到了交给 use：已经换了文件，就不画；等的时候这一页换过别的内容，分不清哪一份新，就再问一次，不拿旧的盖住新的。
+   画了就返回用上的那一份，没画返回 null */
+let drawn = 0, opening = 0;
+async function use(id, n, d, lim) {
+  while (S.id === id && n !== drawn) { n = drawn; try { d = (await call('/api/doc?f=' + encodeURIComponent(id))).doc; } catch (e) { break; } }      /* 问不到（服务停了）：先用手上的，接上以后会自己刷新 */
+  if (S.id !== id) return null;
+  const a = here(lim); take(d); back(a);
+  return d;
+}
+/* 改动类请求：成功就用返回的新内容刷新页面。等答复的时候换了文件：后面的事都不做（away），没做成就说一声是哪个文件里的 */
 async function act(path, body) {
-  const j = await call(path, { f: S.id, ...body }), a = here(bar.offsetHeight);
-  take(j.doc); back(a);
+  const id = S.id, n = drawn, name = S.doc && S.doc.name;
+  let j;
+  try { j = await call(path, { f: id, ...body }); } catch (e) {
+    if (S.id === id) throw e;
+    toast(`刚才在「${name}」里做的那一下没有成：${e.msg}`); throw { away: true };
+  }
+  j.undo_id = j.doc.undo_id;                               /* 「撤销」撤的是这一次。use 可能又问了一次，那时最近的改动也许已经是另一处的了 */
+  j.doc = await use(id, n, j.doc, bar.offsetHeight);
+  if (!j.doc) throw { away: true };
   return j;
 }
-const run = (path, body, after) => act(path, body).then(after || (() => {}), e => { toast(e.msg); if (e.status === 409) refresh(); });
+const sayErr = e => { if (!e.away) toast(e.msg); };
+const run = (path, body, after) => act(path, body).then(after || (() => {}), e => { sayErr(e); if (e.status === 409) refresh(); });
 
 /* ---------------------------------------------------------------- 草稿：每按一下键就记住，刷新、重启都不丢 */
 function draft(k, v) {
   if (v === null) delete S.drafts[k]; else S.drafts[k] = { ...S.drafts[k], ...v };
   S.dirty[k] = { t: Date.now(), v: v === null ? null : S.drafts[k] };       /* 每条单独记，同一个文件开两个窗口也不会互相盖掉 */
   try { localStorage['draft:' + S.id] = JSON.stringify({ ...stored(localStorage['draft:' + S.id]), [k]: S.dirty[k] }); } catch (e) { /* 存不了就只靠服务器那份 */ }
+}
+/* 字已经存好了，草稿不用留了。等答复的时候换了文件的话，去掉的是原来那个文件的草稿，不是现在这个的 */
+function sent(id, k) {
+  if (S.id === id) return draft(k, null);
+  const e = { [k]: { t: Date.now(), v: null } };
+  try { localStorage['draft:' + id] = JSON.stringify({ ...stored(localStorage['draft:' + id]), ...e }); } catch (x) { /* 存不了就只靠服务器那份 */ }
+  call('/api/drafts', { f: id, set: e }).catch(() => {});
 }
 function stored(x) {
   try { x = typeof x === 'string' ? JSON.parse(x) : x || {}; } catch (e) { return {}; }
@@ -110,8 +136,11 @@ addEventListener('pagehide', () => {
 /* ---------------------------------------------------------------- 打开、刷新 */
 async function open(id, first) {
   let j;
+  const n = ++opening;
   saveAt();
-  try { j = await call('/api/doc?f=' + encodeURIComponent(id)); } catch (e) { return broken(id, e); }
+  try { j = await call('/api/doc?f=' + encodeURIComponent(id)); } catch (e) { return n === opening ? broken(id, e) : undefined; }
+  if (n !== opening) return;                               /* 等的时候又点了别的文件，或者回了首页：听后点的 */
+  S.ime = false; S.wait = null;                            /* 原来的打字框马上就没了，组到一半的字不会再有「组完了」 */
   clearToasts(); S.stay = S.home = S.fold = null;
   S.id = id; S.folds = {}; S.filter = ''; S.shown = null; S.active = null; S.last = null; S.drafts = drafts(j.doc); S.dirty = {}; S.move = null; S.hold = S.at = null; S.doc = j.doc; setEdit(Object.keys(S.drafts).some(k => /^(p|add):/.test(k) && !orphan(k)), true); S.doc = null;
   nodes.clear(); cards.forEach(c => c.el.remove()); cards.clear(); shape = ''; docEl.textContent = ''; stage.classList.remove('solo');
@@ -122,13 +151,20 @@ async function open(id, first) {
   if (location.hash.length > 1) reveal(decodeURIComponent(location.hash.slice(1))); else if (!resume()) scrollTo(0, 0);
 }
 function broken(id, e) {
-  S.id = null; S.doc = null; home(h('p', {}, e.msg, ' ', e.state === 'cloud' ? btn('从 iCloud 取下来', async ev => { ev.target.disabled = true; ev.target.textContent = '正在取…'; try { await call(`/api/doc?f=${id}&fetch=1`); open(id, true); } catch (x) { broken(id, x); } }) : btn('重试', () => open(id, true))));
+  S.id = null; S.doc = null; home(h('p', {}, e.msg, ' ', e.state === 'cloud' ? btn('从 iCloud 取下来', async ev => { ev.target.disabled = true; ev.target.textContent = '正在取…'; const n = opening; try { await call(`/api/doc?f=${id}&fetch=1`); if (n === opening) open(id, true); } catch (x) { if (n === opening) broken(id, x); } }) : btn('重试', () => open(id, true))));
 }
 function take(d) {
+  drawn++;
   if (S.ime) { S.wait = d; return; }                       /* 中文输入法正在组字，先不动页面 */
   const loose = x => !!x && x.notes.some(n => n.kind === 'moved'), linked = loose(S.doc) && !loose(d);
   const old = S.doc ? S.doc.parts : []; S.doc = d; S.held = false;
   if (linked) adopt(d);
+  if (!d.sheet && S.filter) { S.filter = ''; S.shown = null; }      /* 标签都没有了，按钮也就不画了：不能还藏着一部分正文 */
+  S.added = S.shown ? new Set(d.parts.filter(p => !old.some(o => o.key === p.key)).map(p => p.key)) : null;
+  for (const p of d.parts) {                               /* 正在改的这一段，别处只动了标签：把新标签放进正在改的字里，不算冲突 */
+    const x = S.drafts['p:' + p.key], o = x && x.base !== p.hash && old.find(o => o.key === p.key && o.hash === x.base), t = o ? relabel(o.raw, p.raw, x.text) : null;
+    if (t !== null) draft('p:' + p.key, { text: t, raw: p.raw.trimEnd(), base: p.hash });
+  }
   for (const k of Object.keys(S.drafts)) if (k.startsWith('p:') && !partOf(k.slice(2))) {      /* 上级标题改了名：正在改的那一段只是换了名字，字跟过去 */
     const x = S.drafts[k], m = d.parts.filter(p => p.hash === x.base && !S.drafts['p:' + p.key]), at = d.parts[old.findIndex(p => 'p:' + p.key === k)], to = m.length === 1 ? m[0] : old.length === d.parts.length && m.includes(at) ? at : null;      /* 好几段一模一样：看它排在第几 */
     if (to) { draft('p:' + to.key, x); draft(k, null); }
@@ -139,9 +175,22 @@ function take(d) {
   }
   for (const [k, x] of Object.entries(S.drafts)) if (k.startsWith('new:') && x.unit !== undefined) {
     const c = d.comments.find(c => c.id === k.slice(4));   /* 在另一个窗口里已经存过了 */
-    if (c && c.text.trim() === (x.text || '').trim()) draft(k, null); else rebase(x);
+    if (c && c.text.trim() === (x.text || '').trim() && (x.tags || []).every(t => (c.tags || []).includes(t))) draft(k, null); else rebase(x);      /* 又添了快捷标签的不算存过：再存一次会补上 */
   }
   draw();
+}
+/* 一段从 a 变成 b，只动了一处标签（「标签：」那一行，或者表格里一行的标签那一格）：在 text 里照样动这一处，返回改好的字。别的情况返回 null */
+function relabel(a, b, text) {
+  const A = a.split('\n'), B = b.split('\n'), T = text.split('\n'), LINE = /^标签[：:]/;
+  let i = 0; while (i < A.length && i < B.length && A[i] === B[i]) i++;
+  const more = (P, Q, n) => (n === 1 || (n === 2 && Q[2] === '')) && i === 1 && LINE.test(Q[1]) && P.slice(1).join('\n') === Q.slice(1 + n).join('\n') && T[0] === A[0], add = B.length - A.length;      /* Q 比 P 只多了标题下面写标签的那一行（可能还带一个空行） */
+  if (add > 0) return more(A, B, add) && !LINE.test(T[1] || '') ? [T[0], ...B.slice(1, 1 + add), ...T.slice(1)].join('\n') : null;      /* 原来没写标签，现在写了 */
+  if (add < 0) return more(B, A, -add) && A.slice(1, 1 - add).every((x, n) => (T[1 + n] || '') === x) ? [T[0], ...T.slice(1 - add)].join('\n') : null;      /* 倒过来：那一行又没有了（撤销） */
+  if (i === A.length || A.slice(i + 1).join('\n') !== B.slice(i + 1).join('\n')) return null;
+  const c = A[i].split('|'), d = B[i].split('|'), k = c.length === d.length && c.length > 1 ? c.map((x, n) => n).filter(n => c[n] !== d[n]) : [], lab = s => ['', ...LABELS].includes(s.trim());
+  if (!(LINE.test(A[i]) && LINE.test(B[i])) && !(k.length === 1 && lab(c[k[0]]) && lab(d[k[0]]))) return null;
+  const at = T.indexOf(A[i]);                              /* 有两行一模一样：分不清是哪一行，照旧算冲突 */
+  return at < 0 || A.indexOf(A[i]) !== A.lastIndexOf(A[i]) || T.indexOf(A[i], at + 1) >= 0 ? null : [...T.slice(0, at), B[i], ...T.slice(at + 1)].join('\n');
 }
 /* 正文变了，还没保存的批注跟着找新位置；找不准就标出来，由你重新选 */
 function rebase(x) {
@@ -154,25 +203,29 @@ function rebase(x) {
   if (a >= 0) { x.s = a; x.e = a + x.quote.length; x.base = p.hash; x.lost = false; } else x.lost = true;
 }
 async function refresh() {
-  try { const j = await call('/api/doc?f=' + S.id); const a = here(); take(j.doc); back(a); }      /* AI 在上面加了东西，正在读的那一行不跑掉 */ catch (e) { if (e.state) broken(S.id, e); else toast(e.msg); }
+  const id = S.id, n = drawn;
+  if (!id) return;
+  try { const j = await call('/api/doc?f=' + encodeURIComponent(id)); await use(id, n, j.doc); }      /* AI 在上面加了东西，正在读的那一行不跑掉 */ catch (e) { if (S.id !== id) return; if (e.state) broken(id, e); else toast(e.msg); }
 }
 const busy = () => S.ime || S.down || !pop.hidden || Date.now() - (S.over || 0) < 4000 || (document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName));
 let off = false, stale = false;
 setInterval(async () => {
   if (!S.id || !S.doc || document.hidden || (S.go && Date.now() < S.go.end)) return;
+  const id = S.id;
   try {
-    const j = await call('/api/rev?f=' + S.id);
+    const j = await call('/api/rev?f=' + id);
+    if (S.id !== id) return;
     if (off) { off = false; notices(); }
     if (!stale && VERSION && ((j.version || '') !== VERSION || (j.release || '') !== RELEASE)) { stale = true; notices(); }      /* 工具换了版本（更新、退回，或者同一个版本号重装了一次），这一页还是原来的 */
     if (j.rev === S.doc.rev) { if (S.held) { S.held = false; head(); } return; }
     if (S.go && Date.now() < S.go.end) return;
     if (busy()) { if (!S.held) { S.held = true; head(); } } else refresh();
-  } catch (e) { if (e.off && !off) { off = true; notices(); } else if (e.state && !busy()) refresh(); }
+  } catch (e) { if (e.off && !off) { off = true; notices(); } else if (e.state && S.id === id && !busy()) refresh(); }
 }, 2000);
 
 /* ---------------------------------------------------------------- 首页 */
 async function home(extra) {
-  saveAt(); clearToasts(); S.id = null; S.doc = null; document.title = 'MD 批注'; head(); toc.hidden = true; tocSig = ''; notice.textContent = ''; side.textContent = ''; cards.clear(); nodes.clear(); shape = ''; bands.textContent = wires.textContent = '';
+  opening++; saveAt(); clearToasts(); S.id = null; S.doc = null; S.ime = false; S.wait = null; document.title = 'MD 批注'; head(); toc.hidden = true; tocSig = ''; notice.textContent = ''; side.textContent = ''; cards.clear(); nodes.clear(); shape = ''; bands.textContent = wires.textContent = '';
   stage.classList.add('solo');
   const pick = btn('打开 MD 文件…', async () => {
     pick.disabled = true;
@@ -268,12 +321,12 @@ function exportForm(at) {
     go.disabled = true; go.textContent = '正在导出…'; msg.textContent = '';
     try {
       const j = await call('/api/export', { f: S.id, ...o });
-      closeMenu();
+      if (menuEl === m) closeMenu();
       toast(`已导出：${j.name}${j.pdf ? '，还有一份 PDF' : ''}`, '在访达里显示', () => call('/api/export/reveal', { name: j.pdf || j.name }).catch(e => toast(e.msg)), 20000);
       if (j.notes.length) toast(j.notes.join('；'), '知道了', () => {}, 20000);
-    } catch (e) { go.disabled = false; go.textContent = '导出'; msg.textContent = e.msg; }
+    } catch (e) { go.disabled = false; go.textContent = '导出'; if (m.isConnected) msg.textContent = e.msg; else toast('没有导出：' + e.msg, '知道了', () => {}, 20000); }      /* 表单已经收起来了：在下面说 */
   }, 'main');
-  const m = menu(at, [
+  const m = menu(at.isConnected ? at : bar.lastElementChild, [      /* 「更多」开着的时候页面刷新过：顶栏的按钮换了一批 */
     h('b', {}, '导出成一个 .html'),
     d.sheet && row('条目', seg('only', [['', '全部'], ...LABELS.map(l => [l, l])])),
     d.sheet && row('解答', seg('solutions', [['fold', '收着'], ['show', '展开'], ['hide', '不要']])),
@@ -301,7 +354,7 @@ function notices() {
         : unsure ? `以前用过一个同名的文件「${names}」，现在那里找不到了；可是内容差得多，工具拿不准是不是同一份。是同一份的话，让 AI 运行 mdnote moved --changed 旧路径 新路径 接上。`      /* 拿不准的只提醒，不给按钮 */
         : '如果它是搬过来或改过名的，让 AI 运行 mdnote moved 旧路径 新路径 接上' + (n.from.length ? '；旧路径可能是：' + names : '') + '。';
       out.push(h('div', {}, h('span', {}, '本机没有这份文件以前的记录（认可的版本、旧版本、草稿）。' + say + '决定之前可以看和批注，先不能改正文。'),
-        one && btn('接上原来的记录', async () => { await flush(); run('/api/moved', { from: one.id }, () => toast('接上了，以前的记录都在')); }, 'main'), btn('就从现在这一版开始', () => run('/api/fresh', {}))));
+        one && btn('接上原来的记录', async () => { await flush(); if (S.id === d.id) run('/api/moved', { from: one.id }, () => toast('接上了，以前的记录都在')); }, 'main'), btn('就从现在这一版开始', () => run('/api/fresh', {}))));
     }
     if (d.danger) out.push(h('div.err', {}, h('span', {}, '这个文件突然少了很多内容。下面显示的是你上次认可的版本，先决定要不要恢复。'), btn('恢复整个文件', () => run('/api/restore', {}), 'main'), btn('就用现在的', () => run('/api/mode', { strict: true, rev: d.rev }))));
     else if (d.pending.length) out.push(h('div', {}, h('span', {}, `有 ${d.pending.length} 处在工具外被直接改过，页面显示的还是你认可的版本。`), btn('逐个看', next), d.pending.some(p => p.kind === 'changed') && btn('改动全部保留', () => run('/api/pending', { keep: true, seen: Object.fromEntries(d.pending.map(p => [p.key, p.v])) }))));
@@ -380,7 +433,7 @@ function inserts(p) {
   for (const s of S.doc.suggestions) {
     if (s.unit !== p.key || s.kind === 'delete' || s.state !== 'open' || !s.pos || s.pos.s === undefined || labelIn(s) || labelRow(s)) continue;      /* 标签建议标在标签按钮上，不往正文里插字 */
     const d = sugParts(s), at = fromCP(p.raw, s.pos.s) + s.old.length - d.q;
-    if (d.b.trim() && !/\n|\|/.test(d.b)) out.push({ at, html: `<ins class="no" data-g="${s.id}">${lineMd(d.b)}</ins>` });
+    if (d.b.trim() && !/\n|\|/.test(d.b)) out.push({ at, html: `<ins class="no" data-g="${esc(s.id)}">${lineMd(d.b)}</ins>` });
   }
   return out;
 }
@@ -401,7 +454,7 @@ function fill(n, p) {
   const tools = h('span.tools.no', {}, btn('编辑', () => edit(p.key), 'bare e'), p.level ? btn('批注', () => compose({ unit: p.key }), 'bare') : null,
     S.doc.sheet && (it && p.level === 3 || isKind(p) && p.title === '题目') ? btn('＋例题', () => addForm('example', p.key), 'bare e') : null, S.doc.sheet && (p.level === 2 && !S.doc.parts.some(isKind) || isKind(p) && p.title !== '题目') ? btn('＋条目', () => addForm('item', p.key), 'bare e') : null,
     S.doc.sheet && p.level === 3 && !p.id && CODE.test(p.title) && S.doc.parts.some(isKind) ? btn('＋', e => menu(e.currentTarget, [...KINDS.filter(k => k !== '题目').map(k => item('加' + k, () => addForm('item@' + k, p.key))), item('加题目', () => addForm('example', p.key))]), 'bare e', { title: '往这个题型里加一条', 'aria-haspopup': 'menu' }) : null,
-    p.level ? btn('⋯', e => menu(e.currentTarget, [item('删除这一段', () => run('/api/delete', { unit: p.key }, () => done('已删除')), '连同它下面的小标题；可以撤销')]), 'bare e', { 'aria-label': '更多' }) : null);
+    p.level ? btn('⋯', e => menu(e.currentTarget, [item('删除这一段', () => run('/api/delete', { unit: p.key }, j => done('已删除', j.undo_id)), '连同它下面的小标题；可以撤销')]), 'bare e', { 'aria-label': '更多' }) : null);
   if (p.level) {
     n.fold = h('button.fold.no', { type: 'button', 'aria-label': '收起或展开', onclick: () => setFold(p.key, !n.inn.hidden) });
     n.cnt = h('span.cnt.no', { onclick: () => { const c = [...cards.values()].find(c => c.unit === p.key && !c.hid); if (n.inn.hidden) setFold(p.key, false); else if (c) pick(c); } });
@@ -615,13 +668,17 @@ function jump(k) {                                          /* 跳过去，标�
 
 /* ---- 标签 ---- */
 const rowText = tr => [...tr.cells].filter(c => !c.classList.contains('lc')).map(c => c.textContent).join('|');
+function setShown(l, added) {                                 /* 按现在的标签，定下显示哪些条目和表格行。added：只看这几段，对得上的加进已经显示着的里面 */
+  const was = S.shown, trs = p => [...nodes.get(p.key).bd.querySelectorAll('tr[data-lab]')], k = R.keep(S.doc.parts, l, p => trs(p).map(r => r.dataset.lab)), rows = new Set(added ? was.rows : []);
+  for (const p of S.doc.parts) if (!added || added.has(p.key)) if (k.items.has(p.key)) trs(p).filter(r => k.row(r.dataset.lab)).forEach(r => rows.add(p.key + rowText(r)));
+  S.shown = { items: k.items, rows };
+  if (added) S.shown.items = new Set([...was.items, ...[...k.items].filter(x => added.has(x))]);
+}
 function filter(l) {
   const still = S.home && Math.abs(scrollY - S.home.y) < 3, a = still ? S.home.a : here();      /* 看完标签没滚动过：回到原来读的地方 */
   S.filter = l; S.shown = null;
   if (l) {                                                 /* 按现在的标签定一次；之后改了标签的先变灰，不马上消失。留下什么的规则在 render.js 的 keep，和导出共用 */
-    const trs = p => [...nodes.get(p.key).bd.querySelectorAll('tr[data-lab]')], k = R.keep(S.doc.parts, l, p => trs(p).map(r => r.dataset.lab)), rows = new Set();
-    for (const p of S.doc.parts) if (k.items.has(p.key)) trs(p).filter(r => k.row(r.dataset.lab)).forEach(r => rows.add(p.key + rowText(r)));
-    S.shown = { items: k.items, rows };
+    setShown(l);
   }
   marks(); updateHead(); layout(); if (a) back(a); else if (still) scrollTo(0, 0);
   S.home = l ? { a, y: scrollY } : null; S.at = null; spot();
@@ -629,6 +686,8 @@ function filter(l) {
   if (l && hid) toast(`另外有 ${hid} 条批注在没显示的条目里`);
 }
 function marks() {
+  if (S.shown && S.added && S.added.size) setShown(S.filter, S.added);      /* 按标签看的时候新来的条目：对得上就一起显示，不然按钮上的数多了，页面上却看不到 */
+  S.added = null;
   const f = S.shown, l = S.filter, off = f ? R.keep(S.doc.parts, l, null, f.items).off : null;
   for (const p of S.doc.parts) {
     const n = nodes.get(p.key), it = isItem(p);
@@ -672,6 +731,7 @@ function tocCounts() {                                       /* 目录里每个�
 S.rv = { on: false, rows: false, cur: null, done: [], at: null, spot: null, busy: false, undo: false, twice: null, id: null, sig: '', go: false };
 const rvEl = h('div', { id: 'rv', hidden: true, role: 'region', 'aria-label': '过标签', onmousedown: e => e.preventDefault() });      /* 点这里的按钮不把键盘焦点带走：点完可以接着按键 */
 document.body.append(rvEl);
+new ResizeObserver(() => { if (S.rv.on) document.documentElement.style.setProperty('--rvh', rvEl.offsetHeight + 'px'); }).observe(rvEl);      /* 窗口变窄，这一条会折成几行：卡片和提示跟着让上去 */
 const rvSame = (a, b) => !!a && !!b && a.k === b.k && a.row === b.row;
 const rvTr = c => { const n = nodes.get(c.k); return (n && [...n.bd.querySelectorAll('tr[data-lab]')].find(r => r.dataset.l && +r.dataset.l.split(',')[0] === c.row && r.querySelector('.chip'))) || null; };
 function rvRowName(c) {                                      /* 这一行叫什么：第一格里的字。第一格要是「标签」那一列或者空着，就往后找 */
@@ -688,11 +748,11 @@ function rvSeen() {                                          /* 现在这一条�
 }
 /* 能不能给它定：在眼前；或者页面还停在刚才把它带到的地方（窗口太矮、放不下它的标题时，不至于永远定不了） */
 const rvHere = () => rvSeen() || (rvSame(S.rv.at, S.rv.cur) && S.rv.spot !== null && Math.abs(scrollY - S.rv.spot) < 3 && !!rvBox(S.rv.cur) && rvBox(S.rv.cur).getClientRects().length > 0);
-function rvNow(c) {                                          /* 这一条（或这一行）现在算哪个标签：条目按页面画标签的那条规矩，行看服务数的。不在了就是 null */
-  const p = partOf(c.k);
+function rvNow(c, d = S.doc) {                               /* 这一条（或这一行）现在算哪个标签：条目按页面画标签的那条规矩，行看服务数的。不在了就是 null */
+  const p = d.parts.find(p => p.key === c.k);
   if (!p || !isItem(p)) return null;
   if (c.row === null) return R.own(p);
-  const r = ((S.doc.counts && S.doc.counts.row_labels[c.k]) || []).find(r => r[0] === c.row);
+  const r = ((d.counts && d.counts.row_labels[c.k]) || []).find(r => r[0] === c.row);
   return r ? r[1] : null;
 }
 function rvQueue() {                                         /* 这一轮要过的，按文件里的顺序：还是待定的，加上这一轮在这里定过的（done: true）。哪一行算哪个标签用服务给的。
@@ -752,9 +812,9 @@ function rvSync() {
         h('span.rvn', { title: p.title, html: c.row === null ? lineMd(p.title) : esc(`${p.id} 表格里的一行：${rvRowName(c)}`) }),
         lab(0, '1'), lab(2, '3'), key('先留着', '空格', () => rvStep(1), '', { title: c.done ? '不改它，看下一条' : '先不定，还是待定，看下一条' }),
         key('上一条', '←', () => rvStep(-1), 'bare', { disabled: v.busy || i <= 0, title: '回到上一条；刚定过的也回得去，还能改' }), key('下一条', '→', () => rvStep(1), 'bare', { disabled: v.busy || i >= q.length - 1 }), rowsBtn, shut),
-      ...asks.map(s => h('div.rva', {}, h('span', {}, `${WHO[s.by] || s.by} 建议${labelIn(s) ? '' : `把表格里「${rvRowName({ k: c.k, row: rvLine(s, p) })}」这一行`}改成「${labelIn(s) || sugParts(s).b.trim()}」` + (s.why ? `：${s.why}` : '')),
+      ...asks.map(s => h('div.rva', {}, h('span', { title: s.why || '' }, `${WHO[s.by] || s.by} 建议${labelIn(s) ? '' : `把表格里「${rvRowName({ k: c.k, row: rvLine(s, p) })}」这一行`}改成「${labelIn(s) || sugParts(s).b.trim()}」` + (s.why ? `：${s.why}` : '')),
         btn(v.twice === s.id ? '看过了，接受' : '接受', () => rvDecide(s, true), 'main', { disabled: v.busy || bad(s), title: bad(s) ? '这条建议现在对不上原文了，到右边那张卡片上看' : '' }),
-        btn('退回', () => rvDecide(s, false), '', { disabled: v.busy, title: '不写原因，直接退回。想写原因，到右边那张卡片上退回' }))),
+        btn('退回', () => rvDecide(s, false), '', { disabled: v.busy, title: '直接退回。在右边那张卡片上写过原因的话，会一起带上' }))),
       miss,
     ] : [h('div.rvm', {}, h('span.rvp', { role: 'status' }, !v.rows ? '没有待定的条目了' + (d.counts.rows[LABELS[1]] ? `；表格里还有 ${d.counts.rows[LABELS[1]]} 行待定` : '') : '没有待定的条目和表格行了'),
       q.length ? key('上一条', '←', () => rvStep(-1), 'bare', { title: '回到刚定过的那一条，还能改' }) : null, rowsBtn, shut)]).filter(Boolean));      /* 没写标签的行跟着条目，条目都定完了，就没有哪一行还算待定而又过不到 */
@@ -794,25 +854,26 @@ function rvStep(d) {                                         /* 上一条、下�
   if (j < 0 || j >= q.length) return void toast(d > 0 ? '后面没有待定的了' : '前面没有待定的了');
   v.cur = q[j]; v.twice = null; rvSync();
 }
+const rvIme = () => S.ime && !!toast('先把正在打的字打完，再点一次');      /* 正在组字时页面先不动，定了也看不出来：这一下不算 */
 function rvBack() { S.rv.at = null; rvShow(); toast('这一条刚才不在眼前，先带你回到它。看清楚了，再定一次'); }      /* 不替你给没看着的条目定标签 */
 function rvSet(value) {                                      /* 你定了：这一条（或这一行）改成 value。走的就是点标签按钮的那条路，一次一条，能撤销 */
   const v = S.rv, c = v.cur, p = c && partOf(c.k);
-  if (!v.on || v.busy || !p) return;
+  if (!v.on || v.busy || !p || rvIme()) return;
   if (!rvHere()) return void rvBack();
   const unit = c.row === null ? '条' : '行', name = `${p.id || p.title}${c.row === null ? '' : ' 表格里的一行'}`, was = S.doc.undo_id;
   if (rvNow(c) === value) return void toast(`这一${unit}已经是「${value}」了`);
   v.busy = true; rvSync();
   act('/api/label', { unit: c.k, value, row: c.row, base: p.hash }).then(
-    () => {
+    j => {
       v.busy = false;
-      if (rvNow(c) === value) { rvDone(c, value); v.cur = rvNear(rvQueue(), c); rvSync(); return done(`${name}：${value}`); }
+      if (rvNow(c, j.doc) === value) { rvDone(c, value); v.cur = rvNear(rvQueue(), c); rvSync(); return done(`${name}：${value}`, j.undo_id); }      /* 看服务给的那一份：等答复时又开始组字的话，页面上的还没换 */
       rvSync();                                              /* 服务说改了，可这一行算的还不是这个标签：照实说，不说定好了 */
       const say = `${name}：现在算的还不是「${value}」。这张表格的写法工具改不对，请打开「编辑」自己改`;
-      if (S.doc.undo_id !== was) done(say); else toast(say);
+      if (j.undo_id !== was) done(say, j.undo_id); else toast(say);
     },
     e => {
       v.busy = false; rvSync();
-      if (e.status !== 409) return void toast(e.msg);
+      if (e.status !== 409) return void sayErr(e);
       refresh().then(() => {                                 /* 这一段刚刚在别处变过（另一个窗口、AI）。没有改它；它已经不是待定的话，留在这一条上说清楚，不悄悄跳到下一条去 */
         const now = v.on && S.doc ? rvNow(c) : null;
         if (!now || now === LABELS[1]) return void toast(e.msg);
@@ -822,18 +883,18 @@ function rvSet(value) {                                      /* 你定了：这�
     });
 }
 function rvDecide(s, ok) {                                   /* 这一条上的一条 AI 建议：接受或者退回，一次一条 */
-  const v = S.rv, c = v.cur;
-  if (!v.on || v.busy || !c) return;
+  const v = S.rv, c = v.cur, k = 'b:' + s.id, why = !ok && (S.drafts[k] || {}).text || '';      /* 右边卡片上写过原因（刷新过页面也算）：一起带上。不要的，在卡片上点「取消」就没有了 */
+  if (!v.on || v.busy || !c || rvIme()) return;
   if (ok && !rvHere()) return void rvBack();
   v.busy = true; rvSync();
-  act('/api/decide', ok ? { to: s.id, ok: true, confirm: v.twice === s.id } : { to: s.id, ok: false, why: '' }).then(
-    () => {
-      v.busy = false; v.twice = null;
-      const now = ok ? rvNow(c) : null;
+  act('/api/decide', ok ? { to: s.id, ok: true, confirm: v.twice === s.id } : { to: s.id, ok: false, why }).then(
+    j => {
+      v.busy = false; v.twice = null; if (S.back === s.id) S.back = null; if (S.drafts[k]) draft(k, null);
+      const now = ok ? rvNow(c, j.doc) : null;
       if (now && now !== LABELS[1]) { rvDone(c, now); v.cur = rvNear(rvQueue(), c); }      /* 接受以后这一条定下来了：和自己定的一样，接着看下一条，「上一条」回得来 */
-      rvSync(); if (ok) done('接受了这条标签建议'); else toast('已退回这条建议');
+      rvSync(); if (ok) done('接受了这条标签建议', j.undo_id); else toast(why.trim() ? '已退回这条建议，你写的原因也带上了' : '已退回这条建议');
     },
-    e => { v.busy = false; if (e.code === 'touched') { v.twice = s.id; rvSync(); } else { rvSync(); toast(e.msg); refresh(); } });
+    e => { v.busy = false; if (e.code === 'touched') { v.twice = s.id; rvSync(); } else { rvSync(); sayErr(e); refresh(); } });
 }
 /* 键盘：只在「过标签」开着的时候管这几个键。正在打字（输入框、下拉、可编辑的地方）、输入法正在组字、按着 ⌘ ⌃ ⌥ 的时候都不管；
    定标签的键按住不放不连发；前面有菜单、选字后的小条、选中的批注卡时，Esc 先归它们。空格和左右键在这里用掉，不让页面跟着滚。
@@ -842,7 +903,7 @@ const rvTyping = x => !!x && x.nodeType === 1 && (x.isContentEditable || !!x.clo
 function rvKey(e) {
   const v = S.rv;
   if (!v.on || !S.doc || bar.hidden) return;
-  if (e.isComposing || e.keyCode === 229 || S.ime) return;
+  if (composing(e) || S.ime) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (rvTyping(e.target) || rvTyping(document.activeElement)) return;
   const front = !!menuEl || !pop.hidden || !!S.tray || !!S.move || !!S.active || (slim.matches && !toc.hidden);
@@ -890,8 +951,8 @@ function choose() {
   if (x.c) { if (x.done) { S.done = true; draw(); } goto(x.c); } else { reveal(x.k); if (q) toast(`在「${x.t}」里`); }
 }
 function searchKey(e) {
+  if (composing(e)) return;
   if (e.key === 'Escape') { e.target.value = ''; closeMenu(); e.target.blur(); return; }
-  if (e.isComposing) return;
   if (e.key === 'Enter') { e.preventDefault(); choose(); return; }
   if (!/^Arrow(Up|Down)$/.test(e.key) || !menuEl || !hits.length) return;
   e.preventDefault();
@@ -1029,7 +1090,7 @@ function lookSet(b, unit, line) {
   if (b.title !== tip) b.title = tip;
   b.classList.toggle('has', n > 0);
 }
-const lookBtn = (unit, line) => h('button.lk.no', { type: 'button', onclick: () => look(unit, line) });
+const lookBtn = (unit, line) => h('button.lk.no', { type: 'button', onclick: e => { if (e.detail) e.currentTarget.blur(); look(unit, line); } });      /* 用鼠标点的：键盘焦点不留在上面，不然接着按空格会再记一次 */
 function lookMarks() {                                       /* 每次画完正文都补一遍：条目的放在标题那一行的右边，表格行的放在那一行的标签旁边 */
   for (const p of S.doc.parts) {
     const n = nodes.get(p.key);
@@ -1046,11 +1107,11 @@ function lookMarks() {                                       /* 每次画完正�
 }
 async function look(unit, line) {
   let j;
-  try { j = await act('/api/look', line === null ? { unit } : { unit, row: line, base: partOf(unit).hash }); } catch (e) { toast(e.msg); if (e.status === 409) refresh(); return; }
+  try { j = await act('/api/look', line === null ? { unit } : { unit, row: line, base: partOf(unit).hash }); } catch (e) { sayErr(e); if (e.status === 409) refresh(); return; }
   const l = lookOf(unit, line);
   $('#toast').querySelectorAll('[data-lk]').forEach(e => e.drop());      /* 只留最近一条的「撤销」 */
   const off = () => run('/api/unlook', { id: j.id }, () => toast('这一次不算了')), t = toast(`记下了：${unit}${l && l.row ? `「${l.row}」这一行` : ''} 查过一次`, '撤销', off);
-  t.dataset.lk = j.id; t.dataset.at = S.doc.undo_id || ''; t.back = () => { t.drop(); off(); };
+  t.dataset.lk = j.id; t.dataset.at = j.undo_id || ''; t.back = () => { t.drop(); off(); };
 }
 /* ⌘Z 撤销的是最近做的那一件事：刚点的「查过」的提示还在，之后又没有改过正文，撤的就是这一次「查过」，不去动更早改的正文 */
 const lastLook = () => { const t = S.doc && $('#toast').querySelector('[data-lk]'); return t && t.dataset.at === (S.doc.undo_id || '') ? t : null; };
@@ -1117,7 +1178,7 @@ function field(k, ph, save, cancel) {
   const t = h('textarea', { rows: 1, placeholder: ph, 'aria-label': ph, 'data-d': k, value: (S.drafts[k] && S.drafts[k].text) || '',
     oninput: () => { draft(k, { text: t.value }); grow(t); show(); layout(); },
     onkeydown: e => {
-      if (e.isComposing) return;
+      if (composing(e)) return;
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (cancel) cancel(); else t.blur(); }
     } });
@@ -1136,9 +1197,9 @@ function words(m) {                                         /* 一条话；AI �
   let full = false;
   return h('div', {}, tx, btn('看原话', e => { full = !full; tx.innerHTML = R.one(full ? m.text : m.short, S.id); e.target.textContent = full ? '看精简版' : '看原话'; draws(tx); layout(); }, 'bare'));
 }
-const saveEdit = m => once('e:' + m.id, async () => { const t = S.drafts['e:' + m.id].text; if (!t.trim()) throw { msg: '内容是空的' }; await call('/api/edit', { f: S.id, to: m.id, text: t }); draft('e:' + m.id, null); await refresh(); });
+const saveEdit = m => once('e:' + m.id, async () => { const id = S.id, t = S.drafts['e:' + m.id].text; if (!t.trim()) throw { msg: '内容是空的' }; await call('/api/edit', { f: id, to: m.id, text: t }); sent(id, 'e:' + m.id); await refresh(); });
 function own(m, c) {
-  return m.by === 'user' ? btn('⋯', e => { e.stopPropagation(); menu(e.currentTarget, [item('修改', () => { draft('e:' + m.id, { text: m.text }); S.active = c; draw(); c.el.querySelector(`[data-d="e:${m.id}"]`)?.focus(); }), m.status === 'open' && item('只给自己看', () => run('/api/ask', { to: m.id, ask: false }), '不用 AI 回答'), item('删除', () => run('/api/remove', { to: m.id }, () => toast('批注删掉了', '找回来', () => run('/api/unremove', { to: m.id }))))]); }, 'bare', { 'aria-label': '修改或删除' }) : null;
+  return m.by === 'user' ? btn('⋯', e => { e.stopPropagation(); menu(e.currentTarget, [item('修改', () => { draft('e:' + m.id, { text: m.text }); S.active = c; draw(); c.el.querySelector(`[data-d="${CSS.escape('e:' + m.id)}"]`)?.focus(); }), m.status === 'open' && item('只给自己看', () => run('/api/ask', { to: m.id, ask: false }), '不用 AI 回答'), item('删除', () => run('/api/remove', { to: m.id }, () => toast('批注删掉了', '找回来', () => run('/api/unremove', { to: m.id }))))]); }, 'bare', { 'aria-label': '修改或删除' }) : null;
 }
 const lostNote = (c, d) => c.kind === 'com' && d.anchor && c.s === undefined ? h('div.act', {}, h('span.q', {}, `原来选的是「${(d.anchor.view || d.anchor.quote).slice(0, 80)}」，现在${{ deleted: '被删掉了', unsure: '有好几处像，拿不准是哪处', gone: '所在的段落不在了' }[d.pos.st] || '找不到了'}。`), btn('重新选位置', () => moving(d.id))) : c.kind === 'com' && d.pos.st === 'gone' ? h('div.q', {}, `说的是整段「${d.unit.replace(/ {2}（已删除）$/, '')}」，这一段已经不在了。`, btn('重新选位置', () => moving(d.id))) : null;
 
@@ -1146,7 +1207,7 @@ const VIEW = {
   new: (c, d) => [h('div.who', {}, h('span', {}, d.lost ? '原文变了，请重新选位置' : d.s === undefined ? '批注整段' : '新批注'), d.lost ? btn('重新选', () => moving(c.id), 'bare') : null),
     ...field(c.id, '打字、听写，或 ⌘V 贴图', () => saveNew(c.id), () => { if (!(S.drafts[c.id].text || '').trim() && !draftTags(c.id).length) { draft(c.id, null); draw(); } else c.el.querySelector('textarea').blur(); }),
     newTags(c),
-    h('div.act', {}, btn('保存', () => saveNew(c.id), 'main', { title: '写给自己看的，AI 不会来回答' }), btn('问 AI', () => saveNew(c.id, true), '', { title: '保存，并且要 Claude 或 Codex 回答' }), btn('放弃', () => { const x = S.drafts[c.id]; draft(c.id, null); draw(); if ((x.text || '').trim()) toast('已放弃', '找回来', () => { draft(c.id, x); draw(); }); }), h('kbd', {}, '⌘↩ 保存'))],
+    h('div.act', {}, btn('保存', () => saveNew(c.id), 'main', { title: '写给自己看的，AI 不会来回答' }), btn('问 AI', () => saveNew(c.id, true), '', { title: '保存，并且要 Claude 或 Codex 回答' }), btn('放弃', () => { const x = S.drafts[c.id]; draft(c.id, null); draw(); if ((x.text || '').trim() || (x.tags || []).length) toast('已放弃', '找回来', () => { draft(c.id, x); draw(); }); }), h('kbd', {}, '⌘↩ 保存'))],
   com: (c, d, on) => {
     const out = [who(d, d.status === 'answered' ? h('span.dot', { title: '有新回答，等你看' }) : null, d.status === 'open' ? h('span.tag', {}, '问 AI') : null, own(d, c), d.status === 'note' ? null : d.status === 'resolved' ? btn('重新打开', () => run('/api/state', { to: d.id, state: 'open' }), 'bare') : btn('✓', e => { e.stopPropagation(); run('/api/state', { to: d.id, state: 'resolved' }, () => toast('已解决', '撤销', () => run('/api/state', { to: d.id, state: 'open' }))); }, 'bare', { title: '解决了，收起来', 'aria-label': '标为已解决' })), lostNote(c, d),
       d.pos.st === 'changed' || d.was ? h('div.q', {}, `原来写的是「${(d.was || d.anchor.view || d.anchor.quote).slice(0, 80)}」`) : null,
@@ -1165,9 +1226,10 @@ const VIEW = {
       on || S.drafts['r:' + s.id] ? h('div.re.in', {}, ...field('r:' + s.id, '回复…', () => saveReply(s.id))) : null,
       h('div.act', {}, btn('知道了', () => run('/api/state', { to: s.id, state: 'resolved' }), 'main'))].filter(Boolean);
     const err = s.pos.st === 'gone' ? '这一段已经不在了' : s.pos.st === 'lost' ? '原文已经变了，对不上' : s.pos.st === 'twice' ? '原文现在出现了不止一次' : s.pos.locked ? '这一段在工具外被改过，先决定那处改动' : '';
+    const noBack = () => { const x = S.drafts['b:' + s.id]; S.back = null; draft('b:' + s.id, null); draw(); if (x && (x.text || '').trim()) toast('已放弃', '找回来', () => { S.back = s.id; restore('b:' + s.id, x); }); };
     return [who(s), h('div.q', {}, lab || isRow ? '建议改标签' : '建议修改', s.why ? `：${s.why}` : ''), s.before === null || s.before === undefined ? null : h('div.q', {}, `重新提的。上次你退回时说：${s.before || '（没写原因）'}`), body, err ? h('div.err', {}, err) : null,
       ...s.replies.map(r => h('div.re', {}, who(r, own(r, c)), words(r))),
-      S.back === s.id ? h('div.re.in', {}, ...field('b:' + s.id, '哪里不对？可以不写', () => giveBack(s.id), () => { const x = S.drafts['b:' + s.id]; S.back = null; draft('b:' + s.id, null); draw(); if (x && (x.text || '').trim()) toast('已放弃', '找回来', () => { S.back = s.id; restore('b:' + s.id, x); }); }), h('div.act', {}, btn('退回', () => giveBack(s.id), 'main'), btn('取消', () => { S.back = null; draw(); })))
+      S.back === s.id ? h('div.re.in', {}, ...field('b:' + s.id, '哪里不对？可以不写', () => giveBack(s.id), noBack), h('div.act', {}, btn('退回', () => giveBack(s.id), 'main'), btn('取消', noBack)))
         : h('div.act', {}, btn(c.twice ? '看过了，接受' : '接受', () => accept(c), 'main', { disabled: !!err }), btn('退回', () => { S.back = s.id; S.active = c; draw(); c.el.querySelector('textarea')?.focus({ preventScroll: true }); }), c.twice ? h('span.q', {}, '提出以后这一段又改过') : null)].filter(Boolean);
   },
   pend: (c, p) => [h('div.who', {}, h('span', {}, p.kind === 'missing' ? '这一段从文件里不见了' : '这一段在工具外被直接改过')), p.kind === 'missing' ? h('div.q', {}, '页面上还留着你认可的内容。') : h('div.dl', {}, diff(p.old, p.new)),
@@ -1183,26 +1245,36 @@ function diff(a, b) {                                       /* 按行比较，�
   return out;
 }
 const saveNew = (k, ask) => once(k, async () => {
-  const x = S.drafts[k], p = partOf(x.unit), tags = x.tags || [];
-  if (!(x.text || '').trim() && !tags.length) { draft(k, null); return draw(); }
-  if (x.lost) throw { msg: '原文变了，先重新选一下位置' };
-  const cp = x.s === undefined ? {} : { start: toCP(p.raw, x.s), end: toCP(p.raw, x.e), base: x.base, view: x.view };
-  const j = await call('/api/comment', { f: S.id, id: k.slice(4), unit: x.unit, text: x.text || '', ask: !!ask, tags, ...cp });
-  draft(k, null); const was = S.active && S.active.id === k; take(j.doc);
-  if (was && cards.get(j.id)) pick(cards.get(j.id));
+  const id = S.id;
+  let n, j;
+  const send = async () => {
+    const x = S.drafts[k], p = partOf(x.unit);
+    if (x.lost) throw { msg: '原文变了，先重新选一下位置' };
+    const cp = x.s === undefined ? {} : { start: toCP(p.raw, x.s), end: toCP(p.raw, x.e), base: x.base, view: x.view };
+    n = drawn; j = await call('/api/comment', { f: id, id: k.slice(4), unit: x.unit, text: x.text || '', ask: !!ask, tags: x.tags || [], ...cp });
+  };
+  if (!(S.drafts[k].text || '').trim() && !draftTags(k).length) { draft(k, null); return draw(); }
+  try { await send(); } catch (e) {                          /* 这一段刚变过（多半是你自己刚改了它的标签）：换上新的内容，批注跟着找到新位置，再存一次。找不准的还是请你重新选 */
+    if (e.code !== 'conflict' || S.id !== id) throw e;
+    await refresh();
+    if (S.id !== id || !S.drafts[k]) return;
+    await send();
+  }
+  sent(id, k); const was = S.active && S.active.id === k;
+  if (await use(id, n, j.doc) && was && cards.get(j.id)) pick(cards.get(j.id));
 });
 const saveReply = id => once('r:' + id, async () => {
-  const x = S.drafts['r:' + id];
+  const x = S.drafts['r:' + id], f = S.id, n = drawn;
   if (!x || !(x.text || '').trim()) return;
-  const j = await call('/api/reply', { f: S.id, to: id, text: x.text });
-  draft('r:' + id, null);
+  const j = await call('/api/reply', { f, to: id, text: x.text });
+  sent(f, 'r:' + id);
   if (document.activeElement && document.activeElement.dataset.d === 'r:' + id) document.activeElement.blur();
-  take(j.doc);
+  await use(f, n, j.doc);
 });
 async function accept(c) {
-  try { await act('/api/decide', { to: c.id, ok: true, confirm: !!c.twice }); } catch (e) { if (e.code === 'touched') { c.twice = true; paint(c); layout(); } else { toast(e.msg); refresh(); } }
+  try { await act('/api/decide', { to: c.id, ok: true, confirm: !!c.twice }); if (S.drafts['b:' + c.id]) draft('b:' + c.id, null); } catch (e) { if (e.code === 'touched') { c.twice = true; paint(c); layout(); } else { sayErr(e); refresh(); } }
 }
-const giveBack = id => once('b:' + id, async () => { const w = (S.drafts['b:' + id] || {}).text || ''; const j = await call('/api/decide', { f: S.id, to: id, ok: false, why: w }); draft('b:' + id, null); S.back = null; take(j.doc); });
+const giveBack = id => once('b:' + id, async () => { const w = (S.drafts['b:' + id] || {}).text || ''; const f = S.id, n = drawn, j = await call('/api/decide', { f, to: id, ok: false, why: w }); sent(f, 'b:' + id); if (S.back === id) S.back = null; await use(f, n, j.doc); });
 
 /* ---- 摆放：当前这张对准自己的字，别的让开 ---- */
 let raf = 0;
@@ -1227,7 +1299,7 @@ function layout() {
       const q = first.closest(WIDE).getBoundingClientRect(); c.box = { top: q.top - o.top, l: q.left - o.left, x: q.right - o.left, y: q.bottom - o.top };
     } else {
       let el = at;
-      if (c.kind === 'sug' && c.s !== undefined && !first && !tag) { const i = n.bd.querySelector(`ins[data-g="${c.id}"]`), ln = partOf(c.unit).raw.slice(0, c.s).split('\n').length - 1; el = i || [...n.bd.querySelectorAll('[data-l]')].reverse().find(x => { const [a, b] = x.dataset.l.split(','); return +a <= ln && ln < +b; }) || at; }
+      if (c.kind === 'sug' && c.s !== undefined && !first && !tag) { const i = n.bd.querySelector(`ins[data-g="${CSS.escape(c.id)}"]`), ln = partOf(c.unit).raw.slice(0, c.s).split('\n').length - 1; el = i || [...n.bd.querySelectorAll('[data-l]')].reverse().find(x => { const [a, b] = x.dataset.l.split(','); return +a <= ln && ln < +b; }) || at; }
       else if (el === n.hd) el = n.hd.querySelector('h1,h2,h3,h4,h5,h6') || el;
       const g = document.createRange(); g.selectNodeContents(el);
       const q = el.tagName === 'TR' || el === tag ? el.getBoundingClientRect() : (g.getClientRects()[0] || el.getBoundingClientRect());
@@ -1319,12 +1391,12 @@ function showPop(sel, q) {
 /* ---- 标记：只上色，不带字，也没有卡片 ---- */
 const marked = sel => S.hl.find(m => m.unit === sel.unit && m.s <= sel.s && m.e >= sel.e);
 const mark = async sel => {
-  const p = partOf(sel.unit), near = S.hl.filter(m => m.unit === sel.unit && m.s <= sel.e && m.e >= sel.s), s = Math.min(sel.s, ...near.map(m => m.s)), e = Math.max(sel.e, ...near.map(m => m.e));      /* 和旧标记碰到了：连成一个 */
+  const f = S.id, p = partOf(sel.unit), near = S.hl.filter(m => m.unit === sel.unit && m.s <= sel.e && m.e >= sel.s), s = Math.min(sel.s, ...near.map(m => m.s)), e = Math.max(sel.e, ...near.map(m => m.e));      /* 和旧标记碰到了：连成一个 */
   if (sel.more) toast('一次只能标一段之内的字，只标了前面这段');
   getSelection().removeAllRanges(); hidePop();
   try {
-    await call('/api/comment', { f: S.id, unit: sel.unit, text: '', mark: true, start: toCP(p.raw, s), end: toCP(p.raw, e), base: p.hash });
-    for (const m of near) await call('/api/remove', { f: S.id, to: m.id });
+    await call('/api/comment', { f, unit: sel.unit, text: '', mark: true, start: toCP(p.raw, s), end: toCP(p.raw, e), base: p.hash });
+    for (const m of near) await call('/api/remove', { f, to: m.id });
   } catch (x) { toast(x.msg); }
   refresh();
 };
@@ -1379,7 +1451,7 @@ function leave(k) {
 document.addEventListener('mouseup', e => { S.down = false; tidy(e); if (!pop.contains(e.target) && !(getSelection().isCollapsed && e.target.closest && e.target.closest('#doc') && e.target.closest(ATOM))) setTimeout(probe, 0); });
 document.addEventListener('keyup', e => { if (e.shiftKey || e.key === 'Shift') probe(); });
 document.addEventListener('compositionstart', () => { S.ime = true; });
-document.addEventListener('compositionend', () => { S.ime = false; if (S.wait) { const d = S.wait; S.wait = null; setTimeout(() => take(d), 0); } });
+document.addEventListener('compositionend', () => { S.ime = false; if (S.wait) { const d = S.wait, n = drawn; S.wait = null; setTimeout(() => { if (n === drawn) take(d); }, 0); } });
 docEl.addEventListener('scroll', later, true);              /* 宽公式左右滚动时，底色和线跟着走 */
 docEl.addEventListener('mousemove', e => { if (!e.buttons) S.down = false; if (!S.down && S.doc) { const c = under(e); hot(c ? c.id : null); } });
 docEl.addEventListener('mouseleave', () => hot(null));
@@ -1460,21 +1532,22 @@ function edit(k, at) {
   setTimeout(() => { const n = t.value.split('\n').length, y = t.getBoundingClientRect().top + t.offsetHeight * t.value.slice(0, at).split('\n').length / n; if (y < 90 || y > innerHeight - 60) scrollBy(0, y - innerHeight * .4); }, 30);
 }
 function editor(p, x) {
-  const k = 'p:' + p.key, msg = h('span.msg'), pv = h('div.pv');
+  const k = 'p:' + p.key, id = S.id, msg = h('span.msg'), pv = h('div.pv');
   let tm = 0;
   const show = () => { const r = R.part(t.value, { f: S.id, level: p.level, label: isItem(p) ? (LABELS.find(l => new RegExp('^标签[：:][ \\t]*' + l + '[ \\t]*$', 'm').test(t.value.split('\n').slice(1, 4).join('\n'))) || '待定') : '', refs: S.refs }); pv.innerHTML = r.body; pv.querySelectorAll('[data-s]').forEach(e => { delete e.dataset.s; }); draws(pv); };
   const end = () => { draft(k, null); draw(); };
   const save = () => once(k, async () => {
-    try { const j = await call('/api/save', { f: S.id, unit: p.key, base: S.drafts[k].base, text: t.value }); draft(k, null); take(j.doc); } catch (e) {
+    if (S.id !== id) return; const n = drawn;
+    try { const j = await call('/api/save', { f: id, unit: p.key, base: S.drafts[k].base, text: t.value }); sent(id, k); await use(id, n, j.doc); } catch (e) {
       if (e.code !== 'conflict') { msg.textContent = e.msg; return; }
       msg.textContent = '这一段刚刚被别处改过。上面是你写的，下面是文件里现在的：';
-      row.after(h('pre.cur', {}, e.current), h('div.row', {}, btn('用我写的', async () => { await refresh(); draft(k, { base: partOf(p.key).hash }); save(); }), btn('放弃我写的', () => { const old = S.drafts[k]; end(); toast('已放弃修改', '找回来', () => restore(k, old)); })));
+      row.after(h('pre.cur', {}, e.current), h('div.row', {}, btn('用我写的', async () => { await refresh(); if (S.id !== id) return; draft(k, { base: partOf(p.key).hash }); save(); }), btn('放弃我写的', () => { const old = S.drafts[k]; end(); toast('已放弃修改', '找回来', () => restore(k, old)); })));
     }
     layout();
   });
   const t = h('textarea', { 'data-d': k, value: x.text, spellcheck: 'false', 'aria-label': '编辑 ' + (p.title || '开头'),
     oninput: () => { draft(k, { text: t.value }); grow(t); layout(); clearTimeout(tm); tm = setTimeout(() => { show(); layout(); }, 260); },
-    onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); if (t.value === p.raw.trimEnd()) end(); else msg.textContent = '还没保存。要放弃请点「取消」'; } } });
+    onkeydown: e => { if (composing(e)) return; if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); if (t.value === p.raw.trimEnd()) end(); else msg.textContent = '还没保存。要放弃请点「取消」'; } } });
   const row = h('div.row', {}, btn('保存', save, 'main'), btn('取消', () => { const old = S.drafts[k]; end(); if (old.text !== p.raw.trimEnd()) toast('已放弃修改', '找回来', () => restore(k, old)); }), h('kbd', {}, '⌘↩ 保存'), msg);
   setTimeout(() => { grow(t); show(); layout(); }, 0);
   return h('div.ed', {}, t, row, pv);
@@ -1491,9 +1564,9 @@ function placeForm(k) {
   const [, what, ...u] = k.split(':'), [kind, to] = what.split('@'), unit = u.join(':'), n = nodes.get(unit), x = S.drafts[k], type = partOf(unit) && !isKind(partOf(unit)) && S.doc.parts.some(isKind);
   if (!n || document.querySelector(`[data-form="${CSS.escape(k)}"]`)) return;
   const msg = h('span.msg'), ex = kind === 'example', gone = () => { draft(k, null); f.remove(); layout(); };
-  const save = () => once(k, async () => { try { const j = await call('/api/add', { f: S.id, kind, unit, to, title: ti.value, text: tx.value }); gone(); take(j.doc); const m = S.doc.merged.at(-1); if (m && m.by === 'user') { done(`放进去了，编号 ${m.unit}`); if (type) reveal(m.unit); } } catch (e) { msg.textContent = e.msg; } });
+  const save = () => once(k, async () => { const id = S.id, n = drawn; try { const j = await call('/api/add', { f: id, kind, unit, to, title: ti.value, text: tx.value }); sent(id, k); f.remove(); const m = j.doc.merged.at(-1), u = j.doc.undo_id; if (!await use(id, n, j.doc)) return; if (m && m.by === 'user') { done(`放进去了，编号 ${m.unit}`, u); if (type) reveal(m.unit); } } catch (e) { msg.textContent = e.msg; } });
   const ti = h('input', { 'data-d': k + ':t', placeholder: ex ? '例题的名字' : '条目的名字', value: x.title, oninput: () => draft(k, { title: ti.value }) });
-  const tx = h('textarea', { 'data-d': k, spellcheck: 'false', placeholder: ex ? '题目。写一行 --- 解答 ---，下面写解答' : '内容（Markdown，公式写 $…$）', value: x.text, oninput: () => { draft(k, { text: tx.value }); grow(tx); layout(); }, onkeydown: e => { if (!e.isComposing && e.key === 'Enter' && e.metaKey) { e.preventDefault(); save(); } } });
+  const tx = h('textarea', { 'data-d': k, spellcheck: 'false', placeholder: ex ? '题目。写一行 --- 解答 ---，下面写解答' : '内容（Markdown，公式写 $…$）', value: x.text, oninput: () => { draft(k, { text: tx.value }); grow(tx); layout(); }, onkeydown: e => { if (!composing(e) && e.key === 'Enter' && e.metaKey) { e.preventDefault(); save(); } } });
   const f = h('div.ed.no', { 'data-form': k }, h('b', {}, ex ? '加例题' : '加' + (to || '条目')), ti, tx, h('div.row', {}, btn('加进去', save, 'main'), btn('取消', () => { const x = S.drafts[k]; gone(); if ((x.title || '').trim() || (x.text || '').trim()) toast('已放弃', '找回来', () => restore(k, x)); }), msg));
   if (type) n.kids.prepend(f); else (ex ? n.inn : n.kids).append(f);
 }
@@ -1502,10 +1575,11 @@ function placeForm(k) {
 async function upload(file) { return (await call('/api/image?f=' + S.id, file, true)).path; }
 const picks = dt => [...(dt && dt.files || [])].filter(f => /^image\//.test(f.type) || /\.(heic|heif|png|jpe?g|gif|webp)$/i.test(f.name));
 async function images(files, target, sel) {
-  const t = target && target.closest && target.closest('textarea[data-d]');
+  const t = target && target.closest && target.closest('textarea[data-d]'), id = S.id;
   for (const f of files) {
     let p;
     try { p = await upload(f); } catch (e) { toast(e.msg); return; }
+    if (S.id !== id) return void toast('换了文件，刚才那张图片没有放进去');
     const md = `![](${p})`;
     if (t && t.isConnected) { const a = t.selectionStart, v = t.value, pre = v.slice(0, a), gap = pre && !pre.endsWith('\n') ? '\n' : ''; t.value = pre + gap + md + '\n' + v.slice(t.selectionEnd); const c = a + gap.length + md.length + 1; t.setSelectionRange(c, c); t.dispatchEvent(new Event('input', { bubbles: true })); } else if (sel) { const k = compose(sel, md + '\n'); const x = cards.get(k).el.querySelector('textarea'); x.setSelectionRange(x.value.length, x.value.length); sel = null; } else {
       const l = !inField(target) && !S.active && S.last && S.last.isConnected && !S.last.closest('[hidden],.off') ? S.last.getBoundingClientRect() : null;
@@ -1532,10 +1606,11 @@ function place(el) {
 function lineOf(b) { for (let x = b; x; x = x.previousElementSibling) if (x.dataset.l) return +x.dataset.l.split(',')[1]; return 0; }
 async function put(path, blk) {
   const k = blk.closest('.pt').dataset.k, p = partOf(k), md = `![](${path})`, ex = S.doc.sheet && /e\d+(\/|$)/.test(k) && k.split('/')[0];
+  let j;
   try {
-    if (ex) { await act('/api/attempt', { unit: ex, md }); reveal(S.doc.parts.some(q => q.key === ex + '/我的做法') ? ex + '/我的做法' : ex); } else await act('/api/place', { unit: k, base: p.hash, line: lineOf(blk), md });
-    done(ex ? `图片放进了 ${ex} 的「我的做法」` : '图片放好了');
-  } catch (e) { toast(e.msg); hold(path); }
+    if (ex) { j = await act('/api/attempt', { unit: ex, md }); reveal(S.doc.parts.some(q => q.key === ex + '/我的做法') ? ex + '/我的做法' : ex); } else j = await act('/api/place', { unit: k, base: p.hash, line: lineOf(blk), md });
+    done(ex ? `图片放进了 ${ex} 的「我的做法」` : '图片放好了', j.undo_id);
+  } catch (e) { sayErr(e); if (!e.away) hold(path); }
 }
 const inField = t => t && t.closest && t.closest('textarea,input');
 document.addEventListener('beforepaste', e => { if (S.doc && !inField(e.target)) e.preventDefault(); });      /* Safari：没点输入框时也允许粘贴 */
@@ -1551,7 +1626,7 @@ document.addEventListener('drop', e => { if (!S.doc || !e.dataTransfer.files.len
 
 /* ---------------------------------------------------------------- 键盘和启动 */
 document.addEventListener('keydown', e => {
-  if (e.isComposing) return;
+  if (composing(e)) return;
   if (e.metaKey && e.altKey && e.code === 'KeyM') { e.preventDefault(); probe(); if (S.sel) compose(S.sel); }
   else if (e.key === 'Escape') { closeMenu(); if (slim.matches) showToc(false, true); hidePop(); if (S.tray) drop(); S.move = null; if (S.active && !inField(e.target)) pick(null); }
   else if (e.metaKey && !e.shiftKey && !e.altKey && e.key === 'z' && S.doc && !inField(e.target) && lastLook()) { e.preventDefault(); lastLook().back(); }

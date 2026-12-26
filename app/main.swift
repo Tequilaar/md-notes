@@ -60,7 +60,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// 点 Dock 图标：有窗口就拿到前面（关掉的最后一个窗口原样回来），没有就开一个，回到上次的文件。
     @objc func showMain(_ s: Any?) {
         if Settings.browser { return server.ensure { ok in ok ? Desk.outside(Config.url("/#last")) : self.down() } }
-        if let t = front ?? tabs.last { present(t); server.ensure { _ in } } else { add(Config.url("/#last")) }      // 服务要是停了，顺手把它启动起来
+        if let t = front ?? tabs.last { revisit(t) } else { add(Config.url("/#last")) }      // 服务要是停了，顺手把它启动起来
     }
 
     func openFiles(_ paths: [String]) {
@@ -79,8 +79,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func openPage(_ u: URL) {
         if Settings.browser { return Desk.outside(u) }
         guard u.path.isEmpty || u.path == "/" else { add(u); return }
-        guard let id = Policy.doc(u) else { if let t = front ?? tabs.last { present(t) } else { add(u) }; return }
-        if let t = tabs.first(where: { $0.doc == id }) { return present(t) }
+        guard let id = Policy.doc(u) else { if let t = front ?? tabs.last { revisit(t) } else { add(u) }; return }
+        if let t = tabs.first(where: { $0.doc == id }) { return revisit(t) }
         if let t = ([front].compactMap { $0 } + tabs).first(where: { $0.isPage && $0.doc == nil }) { t.show(u); return present(t) }
         add(u)
     }
@@ -113,6 +113,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         t.show(u)
         present(t)
         return t
+    }
+
+    /// 把已经开着的一页拿到前面，并确认服务在跑。它还盖着「服务没有起来」、服务现在又好了：替人点一次「重试」。别的时候不重新载入。
+    func revisit(_ t: Tab) {
+        present(t)
+        server.ensure { [weak t] ok in if ok, let t, t.status.mode == .failed { t.again() } }
     }
 
     func present(_ t: Tab) {

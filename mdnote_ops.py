@@ -65,6 +65,8 @@ def load(d: Doc) -> dict:
                 notes.append({"kind": "lost", "n": lost})
         else:
             notes.append({"kind": "moved", "from": loose})
+        if away := d.log_away():
+            problems.append(core.AWAY.format(away))
         copies = [p.name for p in d.log_files()[1:]]
         if copies:
             problems.append("发现批注文件的副本，已经一起读进来：" + "、".join(copies))
@@ -227,7 +229,7 @@ def view(d: Doc) -> dict:
     """给页面的数据。"""
     with WLOCK:
         st = load(d)
-        if not st["danger"] and st["loose"] is None and any(a["state"] == "open" for a in st["adds"]):
+        if not st["danger"] and st["loose"] is None and not d.log_away() and any(a["state"] == "open" for a in st["adds"]):
             merge_adds(d, st)
             st = load(d)
         und = (UNDO.get(d.id) or [None])[-1]
@@ -609,11 +611,16 @@ def _region(old: list[dict], new_text: str, i: int, j: int) -> list[dict]:
 def change(d: Doc, st: dict, label: str, find, make, exact: bool = False, undo_event: str | None = None) -> tuple[list, list]:
     """所有改正文的动作都走这里。find(parts) → (i, j)；make(旧文字) → 新文字。返回改动前后的那几段。"""
     _linked(st)
+    d.log_here()                                               # 批注的位置要跟着记：记不了就先不动正文
     box = {}
 
     def build(old_text: str) -> str:
         parts = split(old_text)
         i, j = find(parts)
+        seen = split(st["text"])                               # 要动的这几段得和动手之前看到的一样：别的程序刚好在中间写过，就先让用户看一眼
+        x, y = find(seen)
+        if [p["hash"] for p in parts[i:j]] != [p["hash"] for p in seen[x:y]]:
+            raise NoteError("这一段刚刚被别处改过，这次没有写入。请看一眼再试一次", 409, code="conflict", current=parts[i]["raw"])
         a = parts[i]["start"]
         b = parts[j]["start"] if j < len(parts) else len(old_text)
         mid = make(old_text[a:b], parts, i, j)
@@ -647,18 +654,19 @@ def change(d: Doc, st: dict, label: str, find, make, exact: bool = False, undo_e
     went = follow(d, st, box["old"], box["new"], box["moved"], {p["key"] for p in split(new_text)})
     more = lambda x: {k: x[k] for k in ("row", "title", "lost") if x.get(k)} | ({"title": ""} if x.get("title") == "" else {})      # 「查过」的记录撤销时还要放回去的：行的名字、标题、对不上的记号
     remember(d, old_text, new_text, label, acc_old, undo_event,
-             [{"to": i, "unit": was[i]["unit"], "anchor": was[i].get("anchor"), "was": was[i].get("was"), **more(was[i])} for i in went])
+             [{"to": i, "unit": was[i]["unit"], "anchor": was[i].get("anchor"), "was": was[i].get("was"), **more(was[i])} for i in went],
+             {l["id"] for l in st["looks"] if l["unit"] in {p["key"] for p in box["old"]}} - set(went))
     return box["old"], box["new"]
 
 
-def remember(d: Doc, old: str, new: str, label: str, acc: str | None, event: str | None = None, back: list = ()) -> None:
-    """记下一次改动，好让用户撤销。acc / acc2 是改动前后用户认可的版本。"""
+def remember(d: Doc, old: str, new: str, label: str, acc: str | None, event: str | None = None, back: list = (), still: set = frozenset()) -> None:
+    """记下一次改动，好让用户撤销。acc / acc2 是改动前后用户认可的版本。back：跟着挪了位置的批注和「查过」，撤销时放回去；still：动过的那几段上没有挪动的「查过」，撤销时也不动。"""
     s = UNDO.setdefault(d.id, [])
     gone = {p["id"] for p in split(old) if p["id"]} - {p["id"] for p in split(new)}
     if gone:                                                   # 删掉的编号记在本机，重启以后也不再用
         f = d.home / "used.json"
         core.write_json(f, sorted(gone | set(core.read_json(f, []))))
-    s.append({"id": core.new_id("u"), "old": old, "new": new, "label": label, "event": event, "acc": acc, "acc2": None if acc is None else d.accepted(), "back": list(back)})
+    s.append({"id": core.new_id("u"), "old": old, "new": new, "label": label, "event": event, "acc": acc, "acc2": None if acc is None else d.accepted(), "back": list(back), "still": set(still)})
     del s[:-20]
 
 
@@ -966,6 +974,7 @@ def undo(d: Doc, uid: str = "") -> None:
         u = next((x for x in s if x["id"] == uid), None) if uid else s[-1] if s else None
         if not u:
             raise NoteError("这一处已经撤销过了，或者隔得太久了" if uid else "没有可以撤销的")
+        d.log_here()
         st, late = load(d), NoteError("这一段后来又改过，不能只撤销这一次。先撤销后面那次改动", 409, code="late")
         acc0 = d.accepted() or ""
         acc = carry(u["acc2"], u["acc"], acc0) if u["acc"] is not None else carry(u["new"], u["old"], acc0) if st["strict"] else None      # 改的时候还没开「先同意再改」
@@ -995,7 +1004,7 @@ def undo(d: Doc, uid: str = "") -> None:
         x, y = a[i:len(a) - j], b[i:len(b) - j]
         moved = {p["key"]: q["key"] for p, q in zip(x, y) if p["key"] != q["key"]} if len(x) == len(y) else {}
         moved |= {p["key"]: q["key"] for p, q in [*zip(a[:i], b[:i]), *zip(a[len(a) - j:], b[len(b) - j:])] if p["key"] != q["key"]}      # 同名的几段，编号会跟着变
-        follow(d, st, x, y, moved, {p["key"] for p in b}, {e["to"] for e in u["back"]})
+        follow(d, st, x, y, moved, {p["key"] for p in b}, {e["to"] for e in u["back"]} | u["still"])
 
 
 # ---------------------------------------------------------------- 外部改动、标签、新条目
@@ -1066,6 +1075,7 @@ def set_mode(d: Doc, strict: bool, rev_: str | None = None) -> None:
         if rev_ and rev_ != rev(d):
             raise NoteError("文件刚刚又变了，请看一眼再决定", 409, code="conflict")
         _linked(load(d))                                       # 不然打开开关就等于悄悄选了「从现在这一版开始」
+        d.log_here()
         UNDO.pop(d.id, None)
         if strict:
             d.accept_text(d.read())
@@ -1086,6 +1096,7 @@ def label_line(raw: str, value: str) -> str:
 # 哪几行是能单独带标签的表格行、这一行里哪一格是标签：只在这里认一次，数标签、改标签、提标签建议都用这一份。
 # 认法照着页面排版用的 markdown-it（加上 static/render.js 里的 $$ 公式块）一行一行来：引用和列表算一层一层的容器，
 # 表格可以打断一段话，到空行、标题、列表、引用、横线、代码块、公式块、HTML 块为止；代码块、公式块、HTML 块里面的不算。
+# 空行指什么都没有、或者只有空格和制表符的行；只有全角空格的行是一行字（表格里的行例外，见 _table_at）。
 # 两边哪天不一样了，tests/test_labels.py 的 Page 先知道（各个样例、特意写的边角、还有随机拼出来的一批）。
 _PIPE = re.compile(r"(?<!\\)\|")
 _ROW_PREFIX = re.compile(r"\s*(?:>\s*)*")                    # 行首的缩进和引用符号：不算在格子里
@@ -1094,7 +1105,7 @@ _HR = re.compile(r"([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _BULLET = re.compile(r"([-+*])(?= |$)")
 _ORDERED = re.compile(r"(\d{1,9}[.)])(?= |$)")
 _ATX = re.compile(r"#{1,6}(?:[ \t]|$)")
-_REF = re.compile(r"""\[(?:\\.|[^\[\]\\])*[^\s\[\]\\](?:\\.|[^\[\]\\])*\]:[ \t]*(?:<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*$""")      # 写在一行里的「[名字]: 地址」
+_REF = re.compile(r"""\[(?:\\.|[^\[\]\\])*[^\s\[\]\\](?:\\.|[^\[\]\\])*\]:[ \t]*(?:<[^<>]*>|[^ \t<][^ \t]*)(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*$""")      # 写在一行里的「[名字]: 地址」
 _HTML_NAMES = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|"
                "footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|"
                "p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul")
@@ -1129,7 +1140,7 @@ def _strip(x: str, stack: list, strict: bool) -> tuple[int, str]:
         else:
             while j < len(x) and j - pos < c[0] and x[j] == " ":
                 j += 1
-            if j - pos < c[0] and (strict or x[pos:].strip()):
+            if j - pos < c[0] and (strict or x[pos:].strip(" ")):
                 return k, x[pos:]
             pos = j
     return len(stack), x[pos:]
@@ -1157,7 +1168,7 @@ def _fence_end(L: list[str], i: int, stack: list, mark: str) -> int:
             return j
         s = r.lstrip(" ")
         run = len(s) - len(s.lstrip(mark[0]))
-        if _ind(r) < 4 and run >= len(mark) and not s[run:].strip():
+        if _ind(r) < 4 and run >= len(mark) and not s[run:].strip(" "):
             return j + 1
         j += 1
     return j
@@ -1185,7 +1196,7 @@ def _html_end(L: list[str], i: int, stack: list, t: str, z) -> int:
     j = i + 1
     while j < len(L):
         m, r = _strip(L[j], stack, z is None)
-        if m < len(stack) or (z is None and not r.strip()):
+        if m < len(stack) or (z is None and not r.strip(" ")):
             return j
         if z is not None and z.search(r):
             return j + 1
@@ -1213,7 +1224,7 @@ def _start(L: list[str], i: int, stack: list, rest: str, mode: str, deep: bool =
     if _HR.match(t):
         return ("one",)
     lm = _BULLET.match(t) or _ORDERED.match(t)
-    if lm and not (mode == "para" and ((lm[1][0].isdigit() and int(lm[1][:-1]) != 1) or not t[lm.end():].strip())):
+    if lm and not (mode == "para" and ((lm[1][0].isdigit() and int(lm[1][:-1]) != 1) or not t[lm.end():].strip(" "))):
         return ("list", lm[1])                               # 紧接在一段话后面：编号不从 1 开始的、记号后面没有字的，不另起列表
     if t.startswith("<"):
         for a, z in _HTML:
@@ -1274,12 +1285,12 @@ def _label_tables(raw: str) -> tuple:
     """一段里带「标签」那一格的表格：((标签是第几格, (表头下面各行在段内是第几行, …)), …)。"""
     L = [x.expandtabs(4) for x in raw.replace("\r", " ").split("\n")]
     lab = label_of(raw)[1]
-    if lab > 0:
+    if lab > 0 and not "".join(L[1:lab]).strip(" "):          # 它和标题之间有只写着全角空格的行时，页面不把它画成按钮
         L[lab] = ""                                           # 「标签：待定」那一行页面画成标题旁的按钮，排版时它是空行
     out, stack, para, i, bare = [], [], False, 0, 0
     while i < len(L):
         m, rest = _strip(L[i], stack, False)
-        if not rest.strip():
+        if not rest.strip(" "):
             del stack[m:]
             if bare and len(stack) == bare:
                 stack[-1] = (_SHUT, stack[-1][1])
@@ -1320,10 +1331,10 @@ def _label_tables(raw: str) -> tuple:
                 rest = t[2:] if t[1:2] == " " else t[1:]
             else:
                 after = t[len(st[1]):]
-                gap = _ind(after) if after.strip() and _ind(after) <= 4 else 1
+                gap = _ind(after) if after.strip(" ") and _ind(after) <= 4 else 1
                 stack.append((_ind(rest) + len(st[1]) + gap, st[1][-1]))
-                rest = after[gap:] if after.strip() else ""
-            if not rest.strip():
+                rest = after[gap:] if after.strip(" ") else ""
+            if not rest.strip(" "):
                 bare = len(stack) if st[0] == "list" else 0
                 break
         i = nxt or i + 1
@@ -1360,6 +1371,16 @@ def row_with_label(line: str, col: int, value: str) -> str:
     return new if new[k:].strip() else line[:k] + "|  |"      # 只有一格、又没写竖线的行：留一个空格子，不然成了空行，表格到这里就断了
 
 
+def label_cell_ok(line: str, col: int) -> None:
+    """改这一行的标签之前：那一格空着、或者写的是标签，才能改。公式里没转义的 | 会把格子切断，「标签」那一格其实是公式的一截。"""
+    body = "|" + line[_ROW_PREFIX.match(line).end():]          # _bars 只看以 | 开头的行
+    if _bars(body) != body:
+        raise NoteError("这一行表格里的公式含有 |，会把表格切断，请先写成 \\mid，再改标签", 422)
+    cell = "".join(line[a:b] for a, b in row_cells(line)[col:col + 1]).strip() if col >= 0 else ""
+    if cell and cell not in LABELS:
+        raise NoteError(f"这一行「标签」那一格里写着「{cell}」，不是标签，所以没有改。请先把那一格空出来", 422)
+
+
 def set_label(d: Doc, key: str, value: str, row: int | None = None, base: str | None = None) -> None:
     if value not in LABELS and not (value == "" and row is not None):
         raise NoteError("标签只有必抄、待定、可删")
@@ -1375,7 +1396,10 @@ def set_label(d: Doc, key: str, value: str, row: int | None = None, base: str | 
             lines = old.split("\n")
             if not 0 < row < len(lines):
                 raise NoteError("这一行不在了", 409)
-            lines[row] = row_with_label(lines[row], label_column(old, row), value)
+            col = label_column(old, row)
+            if col >= 0:
+                label_cell_ok(lines[row], col)
+            lines[row] = row_with_label(lines[row], col, value)
             return "\n".join(lines)
         change(d, st, "改标签", lambda ps: ((k := _need(ps, key)), k + 1), make, exact=True)
 
@@ -1497,8 +1521,10 @@ def check_body(body: str, min_level: int) -> str:
 def _own_labels(body: str) -> None:
     """标签由用户定：AI 新加的内容一律从待定开始。"""
     raw = "### x\n" + body
-    lab, _ = label_of(raw)
-    bad = lab not in (None, "", "待定")
+    inner = split(raw)
+    if (own := next((p["id"] for p in inner if core.is_item(p)), None)):
+        raise NoteError(f"新内容里不能再带编号的条目（{own}）：编号由工具给，标签由用户定。有几条就分几次加，一次一条")
+    bad = any(label_of(p["raw"])[0] not in (None, "", "待定") for p in inner)
     for n, line in enumerate(raw.split("\n")):
         if (c := label_column(raw, n)) >= 0:
             cells = row_cells(line)
@@ -1809,7 +1835,9 @@ def suggest_label(d: Doc, by: str, unit: str, value: str, why: str, row: str | N
             hit = [row_line(raw, row)]
         if len(hit) != 1:
             raise NoteError(f"「{row}」对应到 {len(hit)} 行，应该正好 1 行（表格最后要有「标签」一列）")
-        return suggest(d, by, unit, lines[hit[0]], row_with_label(lines[hit[0]], label_column(raw, hit[0]), value), why)
+        line, col = lines[hit[0]], label_column(raw, hit[0])
+        label_cell_ok(line, col)
+        return suggest(d, by, unit, line, row_with_label(line, col, value), why)
     lab, n = label_of(raw)
     if n < 0:
         head = raw.split("\n")[0]
@@ -1893,6 +1921,8 @@ def row_name(raw: str, line: int, rows: list | None = None) -> str:
     """给一行起个名字：第一格的字；第一格分不清是哪一行时，用标签之外的那几格。"""
     rows = look_rows(raw) if rows is None else rows
     me = next((r for r in rows if r[0] == line), None)
+    if me is None and label_column(raw, line) >= 0:
+        raise NoteError("这一行除了标签没有别的字，分不清是哪一行，所以没有记", 409)
     if me is None:
         raise NoteError("这一行不能单独记：它不在带「标签」一列的表格里", 409)
     for name in me[1:3]:
@@ -1904,18 +1934,20 @@ def row_name(raw: str, line: int, rows: list | None = None) -> str:
 def row_after(name: str, old: str, new: str) -> str | None:
     """在工具里改过这一段以后，原来叫 name 的那一行现在叫什么。old、new 是这一段改动前后的原文。
     还叫 name：返回 name（这个名字现在哪一行都对不上时也是：以后名字回来了还认）。只是换了名字：返回新名字。
-    None：这个名字现在是另一行的了，原来那一行又认不出来——这些记录不能再按名字算到谁头上。
+    None：这个名字现在是另一行的了，或者分不清是不是原来那一行——这些记录不能再按名字算到谁头上。
     认一行靠的是位置和别的格子里一模一样的字，不按「差不多」去猜；拿不准就宁可说对不上。
     「认得出的格子」指：原来这一列里只有这一行写着的字，现在原样还在。每一行都写着一样的字（比如出处都是同一本讲义）的格子，说明不了是哪一行。
+    - 名字原来就对不上（那一行早先删了），现在又有一行叫这个：是新写的一行，照样认；是别的行改名来的，或者分不清，就不认（None）。
     - 名字还在：就是它。除非那一行换了位置、别的格子也变了，里面倒有原来另一行的认得出的格子（或者别的格子和另一行整个一样），
       而那另一行的名字现在不指着它原来的内容了——那是名字被另一行接走了。
-    - 名字不在了（或者被接走了）：只在行数没变时，看原来的位置。位置上是一个以前没有的名字：别的格子一字没动、或者有一格认得出的格子还在
+    - 名字不在了，或者几行都叫这个、分不清了：先找一字没动的那一行，正好一行就是它；不止一行就不猜。
+    - 还找不到（或者名字被接走了）：只在行数没变时，看原来的位置。位置上是一个以前没有的名字：别的格子一字没动、或者有一格认得出的格子还在
       （名字是几格拼成的那种行，第一格没动也算），是它改了名字。位置上的名字以前就有：要别的格子全都没动，而且不是原来叫那个名字的一行
       整行搬过来的，才算。只有名字和标签两列的表格没有别的格子可对，改了名字就接不上。"""
     name, a, b = row_key(name), look_rows(old), look_rows(new)
     at = lambda raw, rows, n: next((i for i, r in enumerate(rows) if r[0] == row_line(raw, n, rows)), -1)
-    k = at(old, a, name)
-    if k < 0:
+    k, q = at(old, a, name), at(new, b, name)
+    if k < 0 and q < 0:
         return name
 
     def named(raw, rows, r):
@@ -1926,22 +1958,34 @@ def row_after(name: str, old: str, new: str) -> str | None:
     once = collections.Counter((i, c) for m in a for i, c in enumerate(m[3]) if c)
     kept = lambda m, y: any(c and c == d and once[i, c] == 1 for i, (c, d) in enumerate(zip(m[3], y[3])))      # 原来只有 m 这一行写着的字，y 里原样还在
     whole = lambda m, y: any(m[3]) and m[3] == y[3]
-    r, same, q = a[k], len(a) == len(b), at(new, b, name)
+    same = len(a) == len(b)
+    left = lambda m: (n := named(old, a, m)) is None or (i := at(new, b, n)) < 0 or b[i][3] != m[3]      # 那一行原来的名字，现在不指着同样的内容了
+    if k < 0:
+        twins, y = [m for m in a if name in m[1:3]], b[q]
+        if twins:                                              # 原来几行都叫这个，现在只剩一行：几行本来一模一样、剩下的也没变，才认
+            return name if all((m[1], m[3]) == (y[1], y[3]) for m in twins) else None
+        bare = same and not (any(a[q][3]) and any(y[3])) and left(a[q])      # 位置上原来是另一行，又没有别的格子可对：分不清是改名还是新写的
+        return None if bare or any((whole(m, y) or kept(m, y)) and left(m) for m in a) else name
+    r = a[k]
     if q >= 0:
-        left = lambda m: (n := named(old, a, m)) is None or (i := at(new, b, n)) < 0 or b[i][3] != m[3]      # 那一行原来的名字，现在不指着同样的内容了
         if (same and q == k) or b[q][3] == r[3] or kept(r, b[q]) or not any(m is not r and (whole(m, b[q]) or kept(m, b[q])) and left(m) for m in a):
             return name
+    else:
+        twins = [y for y in b if (y[1], y[3]) == (r[1], r[3])]
+        if twins:
+            return len(twins) == 1 and named(new, b, twins[0]) or name
     if same:
         now = named(new, b, b[k])
         w = at(old, a, now) if now else -1
-        if now and now != name and (whole(r, b[k]) or kept(r, b[k]) or bool(r[1]) and r[1] == b[k][1] if w < 0 else whole(r, b[k]) and r[3] != a[w][3]):
+        moved = w < 0 and any(m is not r and (m[1], m[3]) == (b[k][1], b[k][3]) for m in a)      # 位置上现在是原来的另一行整行搬过来的（它原来的名字不止一行用）：不是它
+        if now and now != name and not moved and (whole(r, b[k]) or kept(r, b[k]) or name != r[1] and bool(r[1]) and r[1] == b[k][1] if w < 0 else whole(r, b[k]) and r[3] != a[w][3]):
             return now
     return None if q >= 0 else name
 
 
 def lookups(ev: list[dict]) -> list[dict]:
     """还算数的「查过」记录，按时间排。取消过的不算，但那一行记录还在文件里。
-    title：记的时候条目的标题（没有这一项的是早先的记录，只按编号认）。lost：在工具里改表格时，这一行的名字给了另一行，对不上了。"""
+    title：记的时候条目的标题（没有这一项的是早先的记录，只按编号认）。lost：在工具里改表格时，分不清现在叫这个名字的是不是原来那一行，对不上了。"""
     looks = {}
     text = lambda x: x if isinstance(x, str) else None
     for e in ev:
@@ -1959,12 +2003,12 @@ def lookups(ev: list[dict]) -> list[dict]:
     return [l for l in looks.values() if not l.get("off")]
 
 
-WHY = {"gone": "这一段现在不在文件里了", "title": "编号还在，标题换了", "row": "表格的这一行现在没有了", "mixed": "改表格的时候，这一行的名字给了另一行，对不上了"}
+WHY = {"gone": "这一段现在不在文件里了", "title": "编号还在，标题换了", "row": "表格的这一行现在没有了", "mixed": "改表格的时候，分不清是不是原来那一行，对不上了"}
 
 
 def look_groups(looks: list[dict], parts: list[dict]) -> list[dict]:
     """按条目、按行合起来。here：现在还找得到原处。找不到的照样留着（here 是 False，why 说为什么），一条不丢，也不算到别人头上：
-    gone 编号没有了；title 编号还在、标题不是记的时候那个了；row 表格的那一行没有了；mixed 那一行的名字给了另一行。
+    gone 编号没有了；title 编号还在、标题不是记的时候那个了；row 表格的那一行没有了；mixed 在工具里改过表格，分不清是不是原来那一行。
     title：找得到的是现在的标题，找不到的是记的时候的标题（早先的记录没有记，是 None）。"""
     by, rows = {}, {}
     for l in looks:
