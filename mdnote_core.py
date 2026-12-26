@@ -557,8 +557,8 @@ class Doc:
         return e
 
     # -- 第二份批注（不在 iCloud 里）
-    def mirror(self, events: list[dict]) -> int:
-        """把新记录抄到本机的第二份；返回主文件比第二份少了几条。"""
+    def mirror(self, events: list[dict], write: bool = True) -> int:
+        """把新记录抄到本机的第二份；返回主文件比第二份少了几条。write=False 时只比较，不抄（命令行查看时用）。"""
         p = self.home / MIRROR
         have = {}
         if p.exists():
@@ -570,7 +570,7 @@ class Doc:
                     pass
         ids = {e["id"] for e in events}
         new = [e for e in events if e["id"] not in have]
-        if new:
+        if new and write:
             ensure_dir(self.home)
             with open(p, "ab") as f:
                 f.write(b"".join(json.dumps(e, ensure_ascii=False).encode("utf-8", "replace") + b"\n" for e in new))
@@ -589,7 +589,14 @@ class Doc:
         for e in reversed(events):
             if e["t"] == "mode" and e.get("by") == "user":
                 return bool(e.get("strict"))
-        return any(is_sheet(t) for t in (text, self.accepted() or ""))   # 开头被删掉或文件被清空，也不会因此放行
+        # 默认打开的只有两种：放在明说是笔记的文件夹里的（文件夹名前面可以有数字编号，比如「07_课程笔记」），和文件开头自己写明了的
+        if any(re.fullmatch(r"(?:[0-9]+[_ -])?(?:个人学习笔记|课程笔记|学习笔记)", part)
+               for part in self.path.parent.parts):
+            return True
+        def marked(t):
+            return is_sheet(t) or bool(re.match(
+                r"---[ \t]*\n(?:(?!---).*\n)*?format:[ \t]*course-notes?(?:-v[0-9]+)?[ \t]*\n", t[:2000]))
+        return any(marked(t) for t in (text, self.accepted() or ""))   # 开头被删掉或文件被清空，也不会因此放行
 
     @property
     def acc_path(self) -> Path:

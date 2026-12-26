@@ -107,6 +107,51 @@ class Split(Base):
         self.assertFalse(self.d.log.exists())
         self.assertEqual(sorted(os.listdir(self.dir)), ["Test_CheatSheet.md"])
 
+    def test_cli_snapshot_does_not_create_accepted_or_mirror(self):
+        """命令行只看：不记认可的版本，也不往批注第二份里抄。页面的服务来看的时候才记。"""
+        from unittest.mock import patch
+        p = self.dir/"new.md"
+        p.write_text(SHEET, encoding="utf-8")
+        d = Doc(p)
+        with patch.object(ops, "KEEP", False):
+            ops.comment(d, "codex", "L-02", "AI 用命令行写的一条")      # 只有 AI 写过：不算在页面里用过，照常开始
+            st = ops.load(d)
+            self.assertTrue(st["strict"])
+            self.assertIsNone(st["loose"])
+        self.assertFalse(d.home.exists())
+        ops.load(d)
+        self.assertTrue(d.acc_path.is_file())
+        self.assertTrue((d.home/"comments.mirror.jsonl").is_file())
+
+    def test_cli_still_reports_lost_log_lines(self):
+        """命令行不往第二份里抄，但主文件比第二份少了几条，它照样说得出来。"""
+        from unittest.mock import patch
+        a = ops.comment(self.d, "user", "L-03", "第一条")["id"]
+        ops.comment(self.d, "user", "L-03", "第二条")
+        ops.load(self.d)                                           # 服务看过一次：两条都抄进了第二份
+        mirror = self.d.home/"comments.mirror.jsonl"
+        lines = [l for l in self.d.log.read_bytes().split(b"\n") if l.strip()]
+        self.d.log.write_bytes(b"".join(l + b"\n" for l in lines if a.encode() in l))      # 主文件被弄丢了一行
+        before = mirror.read_bytes()
+        with patch.object(ops, "KEEP", False):
+            st = ops.load(self.d)
+        self.assertEqual([n for n in st["notes"] if n["kind"] == "lost"], [{"kind": "lost", "n": 1}])
+        self.assertEqual(mirror.read_bytes(), before)
+
+    def test_course_default_and_explicit_override(self):
+        for folder in ("07_课程笔记", "12 学习笔记", "课程笔记"):
+            p = self.dir/folder/"lecture.md"
+            p.parent.mkdir()
+            p.write_text("## A\noriginal\n")
+            d = Doc(p)
+            self.assertTrue(self.v(d)["strict"])
+            p.write_text("## A\nexternal\n")
+            self.assertTrue(ops.load(d)["pending"])
+            self.assertIn("original", d.accepted())
+            self.assertFalse(d.strict([{"t":"mode","by":"user","strict":False}], p.read_text()))
+        self.assertTrue(self.d.strict([], "---\nformat: course-note-v1\n---\n"))
+        self.assertFalse(Doc(self.dir/"plain.md").strict([], "## 1.1 正文"))
+
     def test_plain_md_without_headings(self):
         p = self.dir / "x.md"
         p.write_text("只有一段\n", encoding="utf-8")

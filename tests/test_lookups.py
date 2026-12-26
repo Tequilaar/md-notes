@@ -47,9 +47,12 @@ class Looks(Base):
         time.tzset()
 
     def cli(self, *a):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = mdnote.main(list(a))
+        out, err, keep = io.StringIO(), io.StringIO(), ops.KEEP
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = mdnote.main(list(a))
+        finally:
+            ops.KEEP = keep                                        # 命令行会把它关掉（只看不记）；真用的时候一条命令一个进程，这里要自己放回去
         return rc, out.getvalue() + err.getvalue()
 
     # ---- 记一次、取消一次

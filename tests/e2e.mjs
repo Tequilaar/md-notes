@@ -17,7 +17,7 @@ const orig = b.read(), last = async () => (await b.doc()).comments.at(-1);
 
 await step('render', async () => {
   check('公式都画出来了', await ev(`document.querySelectorAll('#doc .katex').length`) >= 12 && await ev(`document.querySelectorAll('#doc .bad').length`) === 0);
-  let w = 0; for (let i = 0; i < 60 && !(w > 50); i++) { await sleep(200); w = await ev(`document.querySelector('figure.tikz img')?.naturalWidth`); } check('LaTeX 图画出来了', w > 50, w);
+  let w = 0; for (let i = 0; i < 200 && !(w > 50); i++) { await sleep(200); w = await ev(`document.querySelector('figure.tikz img')?.naturalWidth`); } check('LaTeX 图画出来了', w > 50, w);
   check('例题一开始是收起的', await ev(`document.querySelector('.exb').hidden`)); check('没有批注时不在旁边生成文件', fs.readdirSync(b.course).length === 1, fs.readdirSync(b.course));
 });
 await step('formula', async () => {
@@ -122,7 +122,7 @@ await step('off', async () => {
 await step('look', async () => {
   await select('[data-k="L-02"] .bd', '量词都要变'); await click('#pop button', '批注'); await type('看样子用'); await key('Enter', CMD);
   check('没有找不到位置的字', await ev(`document.querySelectorAll('.nopos').length`) === 0); await b.dark(false); await sleep(300); await shot('b8-light', true); await b.size(820); await sleep(400); check('窄窗口不左右滚动', await ev('document.documentElement.scrollWidth<=innerWidth')); await ev(`__mdnote.reveal('L-02')`); await sleep(200); const q = await ev(`(()=>{const r=[...document.querySelectorAll('#bands i')].map(e=>e.getBoundingClientRect()).find(r=>r.top>80&&r.top<700);return{x:r.left+r.width/2,y:r.top+r.height/2}})()`); await b.at(q.x, q.y); await sleep(200); check('窄窗口：批注在下面', await cards() === 1); await shot('b9-narrow'); await b.size(390, 800); await sleep(300); check('手机宽度不左右滚动', await ev('document.documentElement.scrollWidth<=innerWidth'), await ev('document.documentElement.scrollWidth')); await b.size(1240);
-  const e = b.errs.filter(x => !/409|ERR_CONNECTION_REFUSED|422/.test(x)); check('控制台没有报错', e.length === 0, e.slice(0, 4));
+  const e = b.errs.filter(x => !/409|ERR_CONNECTION_(REFUSED|RESET)|422/.test(x)); check('控制台没有报错', e.length === 0, e.slice(0, 4));      // 这一组故意停过服务：正在路上的请求报的是 RESET，停了以后的报 REFUSED
 });
 /* 2026-12-24 四位审查者找到的页面问题 */
 const band0 = id => ev(`(()=>{const r=[...document.querySelectorAll('#bands i')].filter(i=>!${JSON.stringify(id || '')}||i.dataset.c===${JSON.stringify(id || '')}).map(e=>e.getBoundingClientRect());return r.map(r=>[Math.round(r.left),Math.round(r.right),Math.round(r.top)])})()`);

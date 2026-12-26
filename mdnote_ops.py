@@ -48,7 +48,7 @@ def load(d: Doc) -> dict:
         if strict:
             acc = d.accepted()
             if acc is None:
-                if loose is None:
+                if KEEP and loose is None:                     # 命令行只看不记；还没接上以前的记录时也不记
                     _try(d.accept_text, text)
                 acc = text
             show, pending, fresh = reconcile(acc, text)
@@ -60,7 +60,7 @@ def load(d: Doc) -> dict:
         else:
             show, danger = split(text), False
         if loose is None:
-            lost = _try(d.mirror, ev)
+            lost = _try(d.mirror, ev, KEEP)                    # 命令行只比较少了几条，不往第二份里抄
             if lost:
                 notes.append({"kind": "lost", "n": lost})
         else:
