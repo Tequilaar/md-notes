@@ -35,7 +35,15 @@ final class TestApplication: NSApplication {
         asked += 1
         print("  有谁想把应用叫到最前面，没有照办：" + Thread.callStackSymbols.dropFirst(2).prefix(2).map { $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).joined(separator: " ") }.joined(separator: " ← "))
     }
-    override func sendEvent(_ e: NSEvent) { if quiet && e.type == .keyDown { back.append(e) } else { super.sendEvent(e) } }
+    override func sendEvent(_ e: NSEvent) {
+        if e.type == .keyDown { Trace.add("应用收到按键") }
+        if quiet && e.type == .keyDown { back.append(e) } else { super.sendEvent(e) }
+    }
+    override func sendAction(_ action: Selector, to target: Any?, from sender: Any?) -> Bool {
+        let r = super.sendAction(action, to: target, from: sender)
+        Trace.add("动作 \(NSStringFromSelector(action)) \(r ? "有人接" : "没人接")")
+        return r
+    }
     override func terminate(_ sender: Any?) { if !stuck { super.terminate(sender) } }
 }
 
@@ -71,6 +79,50 @@ final class QuietWindow: NSWindow {
         guard web.responds(to: s), let m = web.method(for: s) else { return }
         unsafeBitCast(m, to: (@convention(c) (AnyObject, Selector, Bool) -> Void).self)(web, s, false)
     }
+}
+
+/// 到最前面那一组没过时查原因用：一个按键都问过谁、谁说「我处理了」。只记不改；安静时不装。
+@MainActor enum Trace {
+    static var on = false, lines: [String] = [], t0 = 0.0
+    static func start() { lines = []; t0 = ProcessInfo.processInfo.systemUptime }
+    static func add(_ s: String) { if on { lines.append("\(Int((ProcessInfo.processInfo.systemUptime - t0) * 1000))毫秒 \(s)") } }
+    static func take() -> String { let s = lines.joined(separator: "；"); lines = []; return s.isEmpty ? "什么也没记到" : s }
+    static func hook() {
+        on = true
+        swap(NSWindow.self, NSSelectorFromString("performKeyEquivalent:"), #selector(NSWindow.mdt_performKeyEquivalent(with:)))
+        swap(NSMenu.self, NSSelectorFromString("performKeyEquivalent:"), #selector(NSMenu.mdt_menuPerformKeyEquivalent(with:)))
+        swap(WKWebView.self, NSSelectorFromString("performKeyEquivalent:"), #selector(WKWebView.mdt_webPerformKeyEquivalent(with:)))
+        swap(WKWebView.self, NSSelectorFromString("keyDown:"), #selector(WKWebView.mdt_webKeyDown(with:)))
+    }
+    /// 把 c 的 a 换成 b，b 里再叫 b 就是原来的 a。a 是从上一级继承来的也行：先给 c 自己加一份，不动上一级的。
+    private static func swap(_ c: AnyClass, _ a: Selector, _ b: Selector) {
+        guard let m1 = class_getInstanceMethod(c, a), let m2 = class_getInstanceMethod(c, b) else { return }
+        if class_addMethod(c, a, method_getImplementation(m2), method_getTypeEncoding(m2)) {
+            class_replaceMethod(c, b, method_getImplementation(m1), method_getTypeEncoding(m1))
+        } else { method_exchangeImplementations(m1, m2) }
+    }
+}
+extension NSWindow {
+    @MainActor @objc dynamic func mdt_performKeyEquivalent(with e: NSEvent) -> Bool {
+        let r = mdt_performKeyEquivalent(with: e)
+        Trace.add("窗口 \(type(of: self))\(self === NSApp.keyWindow ? "（当前窗口）" : "") 答 \(r)")
+        return r
+    }
+}
+extension NSMenu {
+    @MainActor @objc dynamic func mdt_menuPerformKeyEquivalent(with e: NSEvent) -> Bool {
+        let r = mdt_menuPerformKeyEquivalent(with: e)
+        Trace.add("菜单\(self === NSApp.mainMenu ? "栏" : "「\(title)」") 答 \(r)")
+        return r
+    }
+}
+extension WKWebView {
+    @MainActor @objc dynamic func mdt_webPerformKeyEquivalent(with e: NSEvent) -> Bool {
+        let r = mdt_webPerformKeyEquivalent(with: e)
+        Trace.add("网页视图 答 \(r)")
+        return r
+    }
+    @MainActor @objc dynamic func mdt_webKeyDown(with e: NSEvent) { Trace.add("网页视图收到普通按键"); mdt_webKeyDown(with: e) }
 }
 
 @MainActor
@@ -178,11 +230,13 @@ final class TestHook {
         }
         guard me.quiet else {
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in self.downs += 1; return e }
-            NotificationCenter.default.addObserver(forName: .NSUndoManagerWillUndoChange, object: nil, queue: nil) { _ in MainActor.assumeIsolated { self.undos += 1 } }
+            NotificationCenter.default.addObserver(forName: .NSUndoManagerWillUndoChange, object: nil, queue: nil) { _ in MainActor.assumeIsolated { self.undos += 1; Trace.add("撤销开始") } }
+            Trace.hook()
             return
         }
         Desk.window = QuietWindow.self
         QuietWindow.noWritingTools()
+        if env["MDNOTE_TEST_TRACE"] == "1" { Trace.hook() }             // 只为确认记录器本身不碍事：安静地带着它跑一遍
         Desk.raise = { w in
             self.raised.append(w)
             if let g = w.tabGroup, g.windows.count > 1 { g.selectedWindow = w }
@@ -797,6 +851,29 @@ final class TestHook {
     // MARK: 要到最前面的那一组
 
     /// needFront 里的一项。名字要和表里的一样。
+    /// 到最前面那一组没过时查原因用：这时屏幕上是什么局面。
+    func scene(_ t: Tab) -> String {
+        let vis = NSApp.windows.filter { $0.isVisible }.map { "\(type(of: $0))" }.joined(separator: ",")
+        let kids = (t.window.childWindows ?? []).map { "\(type(of: $0))" }.joined(separator: ",")
+        let client = NSTextInputContext.current.map { "\(type(of: $0.client))" } ?? "无"
+        return "看得见的窗口=\(vis) 子窗口=\(kids.isEmpty ? "无" : kids) 当前窗口=\(NSApp.keyWindow.map { "\(type(of: $0))" } ?? "无") 有模态=\(NSApp.modalWindow != nil) 输入对象=\(client)"
+    }
+    /// 按一下 ⌘Z，最多等 sec 秒看搜索框空了没有；带回这个按键的经过。
+    func pressZ(_ t: Tab, _ sec: Double = 3) async -> (Bool, String) {
+        downs = 0; undos = 0; Trace.start()
+        let before = scene(t)
+        key(t, "z", 6)
+        let done = await until(sec) { await text(t, "return document.activeElement.value") == "" }
+        return (done, "\(done ? "撤销了" : "没撤销") 收到按下 \(downs) 次 撤销 \(undos) 次｜\(before)｜经过：\(Trace.take())")
+    }
+    /// 重新进搜索框打 abc，等 ms 毫秒再按 ⌘Z。
+    func undoTrial(_ t: Tab, _ ms: UInt64, _ inSearch: String, _ sec: Double = 3) async -> (Bool, String) {
+        await clear(t); key(t, "k", 40)
+        _ = await until(3) { await text(t, inSearch) == "INPUT" }
+        _ = await js(t, "document.execCommand('insertText', false, 'abc')")
+        await nap(ms)
+        return await pressZ(t, sec)
+    }
     func need(_ name: String, _ c: Bool, _ x: Any? = nil) {
         if Self.needFront.contains(where: { $0.0 == name }) { covered.insert(name) } else { check("表里有这一项：\(name)", false) }
         check(name, c, x)
@@ -842,27 +919,20 @@ final class TestHook {
             _ = await js(t, "document.execCommand('insertText', false, 'abc')")
             let typed = await text(t, "return document.activeElement.value") == "abc"
             await nap(400)                                            // 人打完字到按 ⌘Z 总要隔一会儿
-            downs = 0; undos = 0
+            downs = 0; undos = 0; Trace.start()
+            let before = scene(t)
             if how == "key" { key(t, "z", 6) } else { act(t, "编辑", "撤销") }
             let undone = await until(3) { await text(t, "return document.activeElement.value") == "" }
-            var more = ""
-            if how == "key" && !undone {                              // 没撤销成：再试几样，好看出卡在哪一步
-                let u = item("编辑", "撤销")
-                let who = u.flatMap { i in i.action.flatMap { NSApp.target(forAction: $0, to: nil, from: i) } }.map { "\(type(of: $0))" } ?? "没有"
-                more = " ｜撤销会交给=\(who) 当前窗口是这一页=\(NSApp.keyWindow === t.window) 正在用的视图=\(t.window.firstResponder.map { "\(type(of: $0))" } ?? "没有")"
-                downs = 0; undos = 0
-                key(t, "z", 6)
-                let again = await until(2) { await text(t, "return document.activeElement.value") == "" }
-                more += " ｜再按一次：撤销了=\(again) 收到按下 \(downs) 次 撤销 \(undos) 次"
-                if !again, let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: t.window.windowNumber,
-                                                    context: nil, characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: code("z", 6)) {
-                    undos = 0
-                    let took = NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false
-                    let did = await until(2) { await text(t, "return document.activeElement.value") == "" }
-                    more += " ｜按键直接交给菜单：菜单认了=\(took) 撤销了=\(did) 撤销 \(undos) 次"
-                }
+            let said = "光标进了搜索框=\(inside) 字打进去了=\(typed) 值=\(await text(t, "return document.activeElement.value")) 收到按下 \(downs) 次 撤销 \(undos) 次 还在最前面=\(front(t)) \(undoState(t))"
+            if how == "key" && !undone {                              // 没撤销成：记下这个按键都问过谁，再换几种间隔试，好看出卡在哪一步
+                say("诊断 第一下（打完 0.4 秒后按）：\(before)｜经过：\(Trace.take())")
+                say("诊断 三秒后再按一下：\((await pressZ(t)).1)")
+                say("诊断 重新打字，等三秒再按：\((await undoTrial(t, 3000, inSearch)).1)")
+                let quick = await undoTrial(t, 400, inSearch, 0.5)
+                say("诊断 重新打字，等 0.4 秒再按：\(quick.1)")
+                if !quick.0 { say("诊断 半秒后紧接着再按一下：\((await pressZ(t)).1)") }
             }
-            need(names[i], inside && typed && undone, "光标进了搜索框=\(inside) 字打进去了=\(typed) 值=\(await text(t, "return document.activeElement.value")) 收到按下 \(downs) 次 撤销 \(undos) 次 还在最前面=\(front(t)) \(undoState(t))\(more)")
+            need(names[i], inside && typed && undone, said)
         }
         await clear(t)
         if still(9) {
