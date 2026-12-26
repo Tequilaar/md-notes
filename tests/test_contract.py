@@ -18,9 +18,9 @@ from tests import oldreader
 from tests.test_core import SHEET
 
 GUIDE = "给AI的说明_MD批注.md"
-MODULES = ("mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_server", "mdnote")
-MAY_IMPORT = {"mdnote_core": set(), "mdnote_ops": {"mdnote_core"}, "mdnote_tikz": {"mdnote_core"},
-              "mdnote_server": {"mdnote_core", "mdnote_ops", "mdnote_tikz"}, "mdnote": {"mdnote_core", "mdnote_ops", "mdnote_server", "mdnote_tikz"}}
+MODULES = ("mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_export", "mdnote_server", "mdnote")
+MAY_IMPORT = {"mdnote_core": set(), "mdnote_ops": {"mdnote_core"}, "mdnote_tikz": {"mdnote_core"}, "mdnote_export": {"mdnote_core", "mdnote_ops", "mdnote_tikz"},
+              "mdnote_server": {"mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_export"}, "mdnote": {"mdnote_core", "mdnote_ops", "mdnote_server", "mdnote_tikz", "mdnote_export"}}
 
 
 def read(name: str) -> str:
@@ -69,10 +69,33 @@ class Constants(unittest.TestCase):
         app, render = read("static/app.js"), read("static/render.js")
         self.assertEqual(js_list(render, "LABELS"), list(core.LABELS))
         self.assertIn("LABELS = R.LABELS", app, "页面的标签要从 render.js 拿，不另写一份")
-        self.assertEqual(js_list(app, "KINDS"), list(ops.KINDS))
+        self.assertEqual(js_list(render, "KINDS"), list(ops.KINDS))
+        self.assertRegex(app, r"const \{[^}]*\bKINDS\b[^}]*\} = R;", "页面的分类名要从 render.js 拿，不另写一份")
         import mdnote
         for who in (js_keys(app, "WHO"), list(mdnote.WHO)):
             self.assertEqual(who, ["user", *core.AGENTS, "tool"])
+
+    def test_one_filter_rule_for_the_page_and_the_export(self):
+        """按标签看时留下什么：只在 render.js 的 keep 里写一次。页面和导出都问它，谁也不另写一份。"""
+        app, runner, render, py = read("static/app.js"), read("static/export.js"), read("static/render.js"), read("mdnote_export.py")
+        self.assertEqual(len(re.findall(r"\bfunction keep\(", render)), 1)
+        self.assertEqual(app.count("R.keep("), 2, "页面问两次：点筛选时定下显示哪些（filter），画的时候问哪些段不显示（marks）")
+        self.assertEqual(runner.count("R.keep("), 1)
+        # 页面上把条目、表格行藏起来的只有这两处，凭的都是 keep 给的结果；别处再写一个「藏起来」，就是另写了一份规则
+        self.assertEqual(len(re.findall(r"classList\.(?:toggle|add)\('off'", app)), 2)
+        self.assertIn("n.el.classList.toggle('off', !!f && off.has(p.key))", app)
+        self.assertIn("r.classList.toggle('off', !!f && !f.rows.has(p.key + rowText(r)))", app)
+        self.assertIn("off = f ? R.keep(S.doc.parts, l, null, f.items).off : null", app)
+        self.assertIn("if (k.items.has(p.key)) trs(p).filter(r => k.row(r.dataset.lab)).forEach(r => rows.add(p.key + rowText(r)));", app)
+        self.assertIn("S.shown = { items: k.items, rows };", app)
+        self.assertNotRegex(app + runner, r"\.includes\(\s*(?:l|only|S\.filter)\s*\)", "「这一行的标签对不对得上」只在 keep 里判断")
+        for name, src in (("static/export.js", runner), ("mdnote_export.py", py)):
+            for label in core.LABELS:
+                self.assertNotIn(label, src, f"{name} 里不该按某一个标签写规则")
+        self.assertNotRegex(app, r"===\s*'必抄'|'必抄'\s*===", "页面里不该再有「必抄时怎样」的判断，问 R.keep")
+        for name in ("isEx", "lone", "isItem", "hidesAnswer", "nest", "toc", "target"):      # 这些也只在 render.js 里有一份
+            self.assertNotRegex(app + runner, r"\b(?:const|function)\s+" + name + r"\s*(?:=\s*(?:\(|\w+\s*=>)|\()", name)
+            self.assertRegex(render, r"\b" + name + r"\b")
 
     def test_the_page_gets_version_and_guide_from_the_server(self):
         import mdnote_server as srv
@@ -293,9 +316,9 @@ class Hygiene(unittest.TestCase):
                 continue
             for m in re.finditer(r"https?://([A-Za-z0-9.-]+)", text):
                 host = m[1].rstrip(".").lower()
-                if host not in fine | made_up and not re.fullmatch(r"(.+\.)?example\.(com|org|net)", host):
+                if host not in fine | made_up and not re.fullmatch(r"(.+\.)?example(\.(com|org|net))?", host):      # example.org、什么.example：专门留给举例的名字，谁也注册不了
                     bad.append(f"{n}：{m[0]}")
-        self.assertEqual(bad, [], "举例请用 example.org；确实需要别的网址，先想清楚它是不是和某个人、某个学校有关")
+        self.assertEqual(bad, [], "举例请用 example.org（要装坏人就用 evil.example）；确实需要别的网址，先想清楚它是不是和某个人、某个学校有关")
 
     def test_no_hard_coded_interpreter_outside_the_app(self):
         """app/ 归启动器那一包管，这里不查。install.sh 里的是「挨个找」的候选，不是写死。"""

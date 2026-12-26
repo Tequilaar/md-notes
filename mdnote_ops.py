@@ -213,6 +213,11 @@ def place_suggestion(s: dict, parts: list[dict], steps: dict = {}) -> dict:
     return out
 
 
+def sheet(parts: list[dict]) -> bool:
+    """页面和导出把它当小抄来排：有带编号的条目，也有写了标签的。"""
+    return any(core.is_item(p) for p in parts) and any(label_of(p["raw"])[0] for p in parts)
+
+
 def view(d: Doc) -> dict:
     """给页面的数据。"""
     with WLOCK:
@@ -227,7 +232,7 @@ def view(d: Doc) -> dict:
         return {
             "id": d.id, "path": str(d.path), "name": d.path.stem, "dir": str(d.path.parent), "log": d.log.name, "rev": rev(d),
             "strict": st["strict"], "danger": st["danger"], "problems": st["problems"], "notes": st["notes"],
-            "sheet": any(core.is_item(p) for p in st["parts"]) and any(label_of(p["raw"])[0] for p in st["parts"]),
+            "sheet": sheet(st["parts"]),
             "parts": [{k: p.get(k) for k in ("key", "id", "level", "title", "raw", "hash", "line", "locked")} | {"label": label_of(p["raw"])[0]}
                       for p in st["parts"]],
             "pending": st["pending"], "comments": st["comments"],

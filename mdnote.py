@@ -333,6 +333,20 @@ def cmd_moved(a) -> int:
     return 0
 
 
+def cmd_export(a) -> int:
+    import mdnote_export as ex                                 # 只有导出用得到，别的命令不用为它多读一个文件
+    r = ex.export(Doc(a.file), {"only": a.only, "solutions": a.solutions, "examples": a.examples, "columns": a.columns, "marks": a.marks}, a.output, a.pdf)
+    if a.json:
+        print(json.dumps(r, ensure_ascii=False))
+        return 0
+    print(f"已导出：{r['path']}（{max(1, round(r['bytes'] / 1024))} KB）")
+    if r["pdf"]:
+        print("PDF：" + r["pdf"])
+    for n in r["notes"]:
+        print("注意：" + n)
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="mdnote", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=core.VERSION, help="版本号")
@@ -388,6 +402,19 @@ def main(argv=None) -> int:
     q.add_argument("new", metavar="新路径", help="现在的 .md 文件")
     q.add_argument("--aside", action="store_true", help="新位置已经有自己的记录时，把它改名留在旁边（不删），再接上旧的")
     q.add_argument("--changed", action="store_true", help="新文件搬完以后又改了很多、内容和旧记录对不上时，照样接上；不一样的地方，页面会一处一处问用户")
+    q = cmd("export", cmd_export, "导出成一个自己就能看的 .html：不带脚本，样式、字体、图片都在文件里，能发给别人、在手机上看、打印。"
+            "只读，不改 MD。这一版只有正文和标签，批注不在里面")
+    q.add_argument("--only", choices=LABELS, help="只要这个标签的条目（和页面上按标签看是同一条规则）")
+    q.add_argument("--solutions", choices=("fold", "show", "hide"), default="fold", help="解答：fold 收着、点标题展开（默认），show 展开，hide 不要。只对小抄起作用")
+    q.add_argument("--examples", dest="examples", action="store_true", default=True, help="带上例题和题目（默认）")
+    q.add_argument("--no-examples", dest="examples", action="store_false", help="不要例题和题目")
+    q.add_argument("--columns", type=int, default=1, metavar="N", help="打印时分几栏，1 到 4（默认 1）；屏幕上看一直是一栏。一栏里放不下的表格和公式会横跨所有的栏")
+    q.add_argument("--marks", action="store_true", help="把我在页面上做的标记画成底色")
+    q.add_argument("-o", "--output", metavar="输出路径", help="写到哪里：一个以 .html 结尾的文件名，或者一个文件夹（文件名由工具起）。不写就放进数据文件夹的 exports，不放在 MD 旁边。"
+                   "那个名字上已经有文件时：是这个工具以前导出的就换掉并且说一声，别的文件不动、这一次不导出")
+    q.add_argument("--pdf", action="store_true", help="再做一份同名的 PDF（A4）：要这台 Mac 上有 Google Chrome；没有就告诉你怎么自己印。"
+                   "旁边已经有同名的 PDF、又不是上一次一起导出的那一份，就不动它，另起一个名字")
+    q.add_argument("--json", action="store_true", help="结果用 JSON 说（路径、大小、提醒）")
     a = p.parse_args(argv)
     ops.KEEP = a.cmd == "serve"
     try:

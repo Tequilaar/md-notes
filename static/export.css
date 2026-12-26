@@ -1,0 +1,65 @@
+/* 导出的那一个 .html 用的样式，接在 app.css 后面（正文的样子和页面一样，这里只管页面没有的东西）。
+   文件里没有脚本：收起和展开靠 <details>，手机和打印靠下面的 @media。 */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body.x { background: var(--group); min-height: 0; }
+.x .wrap { max-width: 780px; margin: 0 auto; padding: 22px 22px 60px; }
+.x #doc { width: auto; padding: 0; z-index: auto; }
+.x #doc > div > .lv1:first-child > .hd, .x #doc > div > .lv2:first-child > .hd { margin-top: 0; }
+
+/* 最上面的一行：哪个文件、什么时候导出的、筛了什么 */
+.stamp { margin: 0 0 14px; color: var(--text2); font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.stamp b { color: var(--text); font-weight: 600; }
+
+/* 目录 */
+nav.toc { margin: 0 0 26px; padding: 10px 14px 12px; background: var(--hover); border-radius: 10px; font-size: 13.5px; line-height: 1.5; }
+nav.toc .toch { margin: 0 0 4px; font-size: 12px; color: var(--text2); }
+nav.toc a { display: flex; align-items: baseline; gap: 7px; padding: 3px 0; color: var(--text); text-decoration: none; break-inside: avoid; }
+nav.toc a:hover span { text-decoration: underline; }
+nav.toc .t0 { font-weight: 600; } nav.toc .t1 { padding-left: 18px; color: var(--text2); }
+nav.toc b { flex: none; font-weight: 500; color: var(--text2); font-variant-numeric: tabular-nums; }
+nav.toc span { min-width: 0; overflow-wrap: anywhere; } nav.toc .katex { font-size: 1em; }
+@media (min-width: 720px) { nav.toc { columns: 2; column-gap: 30px; } nav.toc .toch { column-span: all; } }
+
+/* 标签：页面上是按钮，这里只是一小块字 */
+.x .chip { display: inline-flex; align-items: center; height: 21px; line-height: 1; white-space: nowrap; cursor: default; }
+.x #doc img { cursor: default; height: auto; } .x .tex { cursor: auto; } .x .tikz { cursor: default; }
+.x #doc a:not([href]) { color: inherit; cursor: auto; text-decoration: none; }
+.tikz svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+@media (prefers-color-scheme: dark) { .tikz svg { background: #fff; padding: 8px; border-radius: 8px; box-sizing: content-box; max-width: calc(100% - 16px); } }
+
+/* 收着的解答：点标题展开 */
+.x details.pt > summary.hd { list-style: none; cursor: pointer; align-items: center; }
+.x details.pt > summary.hd::-webkit-details-marker { display: none; }
+.x details.pt > summary.hd::before { content: ""; flex: none; width: 6px; height: 6px; margin: 0 3px 0 2px; border: solid var(--text3); border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); }
+.x details.pt[open] > summary.hd::before { transform: translateY(-2px) rotate(45deg); }
+.x details.pt > summary.hd > :is(h1,h2,h3,h4,h5,h6) { color: var(--text2); }
+.x .exh { height: auto; margin: 0; padding: 4px 10px; font-size: 12.5px; line-height: 1.7; } .x .exh::before { display: none; }
+
+/* 自己做的标记 */
+.hl { background: var(--mark); color: inherit; border-radius: 3px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+img.hl, figure.hl { background: none; outline: 3px solid var(--mark-on); outline-offset: 2px; }
+
+/* 手机：除了宽表格和长公式自己的那一格，整页不左右滑 */
+@media (max-width: 640px) {
+  .x .wrap { padding: 16px 15px 44px; }
+  .x #doc h1 { font-size: 21px; } .x #doc .deep h2 { font-size: 20px; } .x #doc .deep h3 { font-size: 17.5px; }
+  .x #doc ul, .x #doc ol { padding-left: 21px; } .x .exb { padding-left: 12px; margin-left: 2px; }
+  .x #doc th, .x #doc td { padding: 4px 8px; }
+}
+
+/* 打印。页边和分几栏（.x.c2 #doc > div { column-count … }）不写在这里：mdnote_export.py 的 print_css 接在这个文件后面，数字只在那边写一次 */
+@media print {
+  body.x { background: #fff; }
+  .x .wrap { max-width: none; padding: 0; }
+  nav.toc { background: none; padding: 0 0 8px; border-bottom: .5px solid var(--line); border-radius: 0; columns: 2; }
+  .x .tw, .x .mb, .x #doc pre { overflow: visible; } .x #doc pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .x .hd, .x :is(h1,h2,h3,h4,h5,h6) { break-after: avoid; }
+  .x tr, .x figure, .x .mb, .x img, .x pre, .x blockquote { break-inside: avoid; }
+  .x thead { display: table-header-group; }
+  .x .exs, .x .exh { break-after: avoid; }
+  /* --columns N：打印时分栏，字也跟着小一点。一栏里放不下的表格和公式（导出时量过，标了 wide）横跨所有的栏，不压到旁边那一栏上 */
+  .x:is(.c2,.c3,.c4) .wide { column-span: all; }
+  .x:is(.c2,.c3,.c4) #doc table { font-size: 13px; } .x:is(.c2,.c3,.c4) #doc th, .x:is(.c2,.c3,.c4) #doc td { padding: 3px 6px; }
+  .x:is(.c2,.c3,.c4) .lv2 > .hd { margin-top: 16px; } .x:is(.c2,.c3,.c4) .lv3 > .hd { margin-top: 12px; }
+  .x:is(.c2,.c3,.c4) .deep .lv2 > .hd { margin-top: 20px; } .x:is(.c2,.c3,.c4) .deep .lv3 > .hd { margin-top: 14px; }
+}

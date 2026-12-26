@@ -23,6 +23,7 @@ import urllib.parse
 from pathlib import Path
 
 import mdnote_core as core
+import mdnote_export as export
 import mdnote_ops as ops
 import mdnote_tikz as tikz
 from mdnote_core import Doc, NoteError
@@ -245,7 +246,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True})
         if path == "/api/tikz":
             return self.send_json(200, {"ok": True, "src": "/tikz/" + tikz.svg(b.get("code", ""), b.get("pre", ""))})
+        if path == "/api/export/reveal":                       # 在访达里显示刚导出的文件：只认导出文件夹里的，只认本机
+            return self.send_json(200, {"ok": True, **export.reveal(b.get("name"), self.client_address[0])})
         d = doc(b.get("f"))
+        if path == "/api/export":                              # 只读：写一个文件到数据文件夹的 exports，不动 MD 和批注
+            r = export.export(d, b, None, bool(b.get("pdf")))
+            return self.send_json(200, {"ok": True, **{k: r[k] for k in ("name", "bytes", "notes", "items")}, "pdf": r["pdf"] and Path(r["pdf"]).name})
         if path == "/api/drafts":
             with core.WLOCK:
                 ops.save_drafts(d, b.get("set"))
