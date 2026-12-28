@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import mdnote_core as core, mdnote_ops as ops, mdnote_server as srv
-from tests.test_core import SHEET
+from tests.core_fixture import SHEET
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
 
@@ -37,11 +37,103 @@ class Server(unittest.TestCase):
         data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
         c.request(method, path, data, h)
         r = c.getresponse()
-        return r.status, r.read(), r
+        payload = r.read()
+        c.close()
+        return r.status, payload, r
 
     def j(self, *a, **k):
         s, b, _ = self.req(*a, **k)
         return s, json.loads(b)
+
+    def test_explicit_decisions_only(self):
+        path = self.dir / "先核对.md"
+        path.write_text(SHEET, encoding="utf-8")
+        d = core.Doc(path)
+        core.remember(d)
+        self.assertEqual(self.j("POST", "/api/begin", {"f":d.id})[0], 200)
+        changed = SHEET.replace("结束。", "变化。") + "\n### L-99 外部新增\n保留。\n"
+        path.write_text(changed, encoding="utf-8")
+        doc = ops.view(d)
+        item = doc["pending"][0]
+        request = dict(f=d.id, stamp=doc["stamp"])
+        for val in (None, 0, 1, "false", "true", [], {}):
+            with self.subTest(value=val):
+                code, _ = self.j("POST", "/api/mode", dict(request, strict=val))
+                self.assertEqual(code,409)
+                body = dict(request, keep=val, unit=item["key"], seen={item["key"]:item["v"]})
+                self.assertEqual(self.j("POST", "/api/pending", body)[0],409)
+        # 旧窗口重复开启保护也不能顺手认可未经查看的外部新增。
+        self.assertEqual(self.j("POST", "/api/mode", dict(request, strict=True))[0],200)
+        self.assertEqual(d.accepted(), SHEET)
+        self.assertEqual(d.read(), changed)
+        self.assertTrue(ops.view(d)["strict"])
+        self.assertEqual(d.events()[0], [])
+
+    def test_startup_asset_batch(self):
+        # 模拟两个窗口各发六个首屏请求，主线程还没恢复调度。
+        assets = ["app.js", "app.css", "practice.css", "render.js", "ui-base.js", "ui-reader.js"] * 2
+        opened = []
+        with srv.Server(("127.0.0.1", 0), srv.Handler) as httpd:
+            try:
+                for asset in assets:
+                    c = http.client.HTTPConnection(*httpd.server_address, timeout=3)
+                    opened.append(c)
+                    c.request("GET", "/static/" + asset, headers={"Host": f"127.0.0.1:{srv.PORT}"})
+                runner = threading.Thread(target=httpd.serve_forever, args=(.03,), daemon=True)
+                runner.start()
+                try:
+                    for c, asset in zip(opened, assets):
+                        r = c.getresponse()
+                        self.assertEqual(r.status, 200)
+                        self.assertEqual(r.read(), (srv.STATIC / asset).read_bytes())
+                finally:
+                    httpd.shutdown()
+                    runner.join(2)
+            finally:
+                for c in opened:
+                    c.close()
+
+    def test_two_windows_and_file_replacement(self):
+        path = self.dir / "同步.md"
+        path.write_text(SHEET, encoding="utf-8")
+        d = core.Doc(path)
+        core.remember(d)
+        sid = d.id
+        self.assertEqual(self.j("POST", "/api/begin", {"f":sid})[0],200)
+        before = ops.rev(d)
+        url = f"/api/wait?f={sid}&rev={before}"
+        incoming = []
+        def listen():
+            incoming.append(self.j("GET", url)[1]["rev"])
+        listeners = [threading.Thread(target=listen) for _ in range(2)]
+        for t in listeners:
+            t.start()
+        time.sleep(0.1)
+        self.assertEqual(self.j("POST", "/api/poke", {"f":sid}, token=False)[0],403)
+        mark = ops.comment(d, "user", "L-01", "两个窗口")
+        self.assertEqual(self.j("POST", "/api/poke", {"f":sid})[0],200)
+        for t in listeners:
+            t.join(3)
+        self.assertEqual(len(incoming),2)
+        self.assertTrue(all(v != before for v in incoming))
+        self.assertIn(mark["id"], (d.home / ops.MIRROR).read_text(encoding="utf-8"))
+        before = ops.rev(d)
+        same = path.with_suffix(".replacement")
+        same.write_text(SHEET.replace("公式表","定义表"), encoding="utf-8")
+        st = path.stat()
+        os.utime(same,ns=(st.st_atime_ns,st.st_mtime_ns))
+        self.assertEqual(st.st_size,same.stat().st_size)
+        os.replace(same,path)
+        self.assertNotEqual(before,ops.rev(d))
+        self.assertEqual(self.j("GET",f"/api/wait?f={sid}&rev={before}")[1]["rev"],ops.rev(d))
+        self.assertTrue(ops.view(d)["pending"])
+        now = ops.rev(d)
+        self.assertEqual(srv.wait_for_change(d,now,0.02),now)
+        a,b = socket.socketpair()
+        with a,b:
+            b.close()
+            self.assertIsNone(srv.wait_for_change(d,now,0.2,a))
+        self.assertEqual(ops.rev(d),now)
 
     def test_guards(self):
         f = f"/api/doc?f={self.d.id}"
@@ -94,7 +186,7 @@ class Server(unittest.TestCase):
         self.assertNotIn(b'"app"', out)
 
     def test_other_websites_cannot_read_the_api(self):
-        """GET /api/doc 会把排队的新条目写进正文：别的网站发来的不答，正文不动；不带这两个头的照常。"""
+        """GET /api/doc 只读：别的网站发来的不答，正文不动；不带这两个头的照常。"""
         p = self.dir / "Q.md"
         p.write_text(SHEET, encoding="utf-8")
         d = core.Doc(p)
@@ -111,7 +203,8 @@ class Server(unittest.TestCase):
         self.assertEqual(p.read_text(encoding="utf-8"), SHEET)
         for h in ({"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {"Origin": f"http://127.0.0.1:{srv.PORT}"}, {}):
             self.assertEqual(self.req("GET", f, headers=h)[0], 200, h)
-        self.assertIn("排着队的一条", p.read_text(encoding="utf-8"))
+        self.assertEqual(p.read_text(encoding="utf-8"), SHEET)
+        self.assertEqual(len(ops.view(d)["proposals"]), 1)
 
     def test_image_name_with_a_nul(self):
         p = self.dir / "N.md"
@@ -237,6 +330,7 @@ class Cli(unittest.TestCase):
         f, data = str(self.p), self.env["MDNOTE_DATA"]
         os.environ["MDNOTE_DATA"] = data
         d = core.Doc(self.p)
+        ops.begin(d)
         c = ops.comment(d, "user", "L-02", "问", 10, 14)["id"]
         ops.view(d)
         prof = f'(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath "{self.dir}") (literal "/dev/null"))'
@@ -246,7 +340,8 @@ class Cli(unittest.TestCase):
             rc, out = self.run_(*a, inp=i, wrap=w)
             self.assertEqual(rc, 0, (a, out))
         v = ops.view(d)
-        self.assertEqual((v["comments"][0]["status"], len(v["suggestions"]), v["parts"][-1]["id"]), ("answered", 1, "L-04"))
+        self.assertEqual((v["comments"][0]["status"], len(v["suggestions"]), v["parts"][-1]["id"]), ("answered", 1, "L-03"))
+        self.assertEqual(v["proposals"][0]["title"], "新")
 
 
 if __name__ == "__main__":

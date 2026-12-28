@@ -21,6 +21,11 @@ export async function boot({ shots, sheet } = {}) {
   /* 打开磁盘上的文件（导出的 .html）时把网络整个关掉：就算哪天导出写坏了、文件要去外面取东西，测试里也出不去；想取的那一下照样记在 reqs 里，查得到 */
   let shut = false;
   b.go = async u => { const f = u.startsWith('file:'); if (f || shut) { await send('Network.enable'); await send('Network.setBlockedURLs', { urls: f ? ['http://*', 'https://*', 'ws://*', 'wss://*', 'ftp://*'] : [] }); shut = f; } await send('Page.navigate', { url: u }); await sleep(900); };
+  // 验收原有的跨章连续阅读场景时，明确点进全文模式。分块默认入口另有 tests/blocks.mjs。
+  b.full = async url => {
+    await b.go(url);
+    if (await ev("!!document.querySelector('.block-head')")) await b.click('.block-head button','回全文');
+  };
   b.dark = v => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: v ? 'dark' : 'light' }] });
   b.shot = async (n, full) => { if (!shots) return; const h = full ? await ev('Math.ceil(document.documentElement.scrollHeight)') : await ev('innerHeight'); const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: !!full, ...(full ? { clip: { x: 0, y: 0, width: await ev('innerWidth'), height: Math.min(h, 3000), scale: 1 } } : {}) }); fs.writeFileSync(`${shots}/${n}.png`, Buffer.from(r.result.data, 'base64')); };
   b.move = (x, y) => send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
@@ -42,5 +47,11 @@ export async function boot({ shots, sheet } = {}) {
   b.doc = async () => (await b.api('/api/doc?f=' + new URL(b.url).searchParams.get('f'))).doc;
   b.end = async () => { try { cli(['stop']); } catch { /* 已经停了 */ } ws.close(); ch.kill(); await sleep(400); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); };
   await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable'); await b.size(1240); await b.go(url);
-  return b;
+  // 同时启动多组时，必须等首次基线和页面都就绪，才允许外部写入样本。
+  for (let i=0; i<100; i++) {
+    if (await ev('!!window.__mdnote?.S.doc')) return b;
+    await sleep(60);
+  }
+  await b.end();
+  throw Error('首次打开未完成 '+errs.join(' '));
 }

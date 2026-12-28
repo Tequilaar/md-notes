@@ -5,7 +5,7 @@
 id = "md-notes"
 title = "MD 批注"
 icon = "book"
-description = "打开任意 MD 文件：像 Word 一样选字批注、贴图、改正文；修改已有正文先提建议，可直接新增条目和例题"
+description = "按题型阅读 Markdown、批注、贴图和记录练习。AI 新增、修改、删除或改标签都要先批准。"
 status_command = ["mdnote", "status", "--json"]          # 卡片上显示：最近的文件，每个有几处等你看（只读，不启动服务）
 open_command = ["mdnote", "open"]
 refresh_seconds = 300

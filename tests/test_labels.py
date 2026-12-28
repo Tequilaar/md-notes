@@ -7,7 +7,8 @@ sys.path.insert(0, str(ROOT))
 import mdnote_core as core, mdnote_ops as ops, mdnote_server as srv
 from mdnote_core import LABELS, Doc, NoteError
 from tests import oldreader
-from tests.test_core import SHEET, Base
+from tests.actions import approve_all
+from tests.core_fixture import SHEET, Base
 
 MUST, TODO, DROP = LABELS
 SAMPLES = ("sample.md", "sample5.md", "wide.md", "hostile.md")
@@ -549,7 +550,12 @@ class Rule(Base):
         with self.assertRaises((NoteError, KeyError, TypeError)):
             decide(self.d, {"ok": True})
         self.assertEqual((sorted(s["id"] for s in self.v()["suggestions"]), self.text()), (sorted([a, b]), SHEET))
-        self.assertEqual([k for k in srv.ACTIONS if re.search(r"accept|decide|label", k)], ["/api/decide", "/api/label"])      # 定标签、定建议只有这两条路，各管一条
+        # 认可外部版本只处理磁盘上已有的文字，不能拿它替用户批准建议。
+        self.assertEqual([k for k in srv.ACTIONS if re.search(r"accept|decide|label", k)],
+                         ["/api/accept-current", "/api/decide", "/api/label"])
+        with self.assertRaises(NoteError):
+            srv.ACTIONS["/api/accept-current"](self.d, {"to": [a, b], "ok": True})
+        self.assertEqual((sorted(s["id"] for s in self.v()["suggestions"]), self.text()), (sorted([a, b]), SHEET))
         app = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
         for word in ("全部接受", "都接受", "接受全部", "一键"):
             self.assertNotIn(word, app)
@@ -689,6 +695,7 @@ class Rows(Base):
         with self.assertRaises(NoteError):
             ops.add(self.d, "claude", "item", "L", "新的一条", "---\na: b\n---\n\n#### L-07 夹带\n标签：必抄")      # 开头像文件信息，也藏不住
         ops.add(self.d, "claude", "item", "L", "新的一条", "字\n\n#### 小标题\n\n别的")
+        approve_all(self.d)
         self.assertEqual([(p["id"], p["label"]) for p in self.v()["parts"] if core.is_item(p)], [("L-01", MUST), ("L-02", TODO), ("L-03", DROP), ("L-04", TODO)])
 
     def test_bare_bar_in_a_formula_stops_the_label(self):
@@ -802,7 +809,7 @@ class Page(unittest.TestCase):
             p.write_text(sample("sample.md"), encoding="utf-8")
             d = Doc(p)
             ops.UNDO.clear()
-            ops.view(d)
+            ops.begin(d)
             for unit, value, row in (("L-01", TODO, None), ("L-01", MUST, 7), ("L-02", DROP, None), ("L-01", "", 9), ("P-01", TODO, None)):
                 ops.set_label(d, unit, value, row=row)
                 self.same(f"{unit} {value} {row}", p.read_text(encoding="utf-8"))

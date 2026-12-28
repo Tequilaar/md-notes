@@ -16,11 +16,20 @@ if [ -z "$NO_BROWSER" ]; then
   [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] || { echo "没有找到 Google Chrome，浏览器那几组跑不了。装上它，或者用 NO_BROWSER=1 tests/run.sh 只跑其余的"; exit 2; }
   node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)' || { echo "node 太旧（$(node --version)），浏览器那几组要 22 或更新。升级它，或者用 NO_BROWSER=1 tests/run.sh 只跑其余的"; exit 2; }
 fi
-t=$(mktemp -d); pids=()
+t=$(mktemp -d) || exit 1
+export MDNOTE_DATA="$t/data" MDNOTE_PORT=49392
+pids=()
 go() { local n=$1; shift; ("$@" > "$t/$n" 2>&1; echo $? > "$t/$n.rc") & pids+=($!); }
 for f in tests/test_*.py; do go "$(basename "$f" .py)" python3 -m unittest "tests.$(basename "$f" .py)"; done
 go render node tests/render.test.js
-if [ -z "$NO_BROWSER" ]; then for g in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do go "e2e-$g" node tests/e2e.mjs $g $1; done; fi
+if [ -z "$NO_BROWSER" ]; then
+  go practice node tests/practice.mjs "$1"
+  go drafts node tests/drafts.mjs
+  go feedback node tests/feedback.mjs
+  go revision node tests/revision.mjs
+  go blocks node tests/blocks.mjs
+  go reader-release node tests/reader-release.mjs
+  for g in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do go "e2e-$g" node tests/e2e.mjs $g $1; done; fi
 wait "${pids[@]}"
 bad=0
 for f in "$t"/*.rc; do n=${f%.rc}; if [ "$(cat "$f")" = 0 ]; then echo "通过  $(basename "$n")  $(tail -3 "$n" | grep -E '项|Ran' | head -1)$(tail -1 "$n" | grep -o 'skipped=[0-9]*' | sed 's/skipped=/，跳过 /')"; else bad=1; echo "不对  $(basename "$n")"; grep -vE '^ok' "$n" | tail -40 | cut -c1-700; fi; done

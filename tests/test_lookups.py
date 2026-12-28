@@ -5,7 +5,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import mdnote, mdnote_core as core, mdnote_ops as ops
 from mdnote_core import Doc
-from tests.test_core import SHEET, Base
+from tests.core_fixture import SHEET, Base
 
 ROWS = ("---\nformat: cheatsheet-v1\n---\n\n# T\n\n## L · 逻辑\n\n### L-01 三列\n标签：必抄\n\n| 名称 | 公式 | 标签 |\n|---|---|---|\n| 甲 | $a$ | |\n| 乙 | $b$ | |\n| 丙 | $c$ | |\n\n"
         "### L-02 两列\n\n| 名称 | 标签 |\n|---|---|\n| 子 | |\n| 丑 | 必抄 |\n")

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import mdnote, mdnote_core as core, mdnote_ops as ops
-from tests.test_core import Base
+from tests.core_fixture import Base
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,7 +23,7 @@ class Todo(Base):
     def test_says_how_many_comment_lines_are_missing(self):
         for i in range(3):
             ops.comment(self.d, "user", "L-01", f"第 {i} 条")
-        ops.load(self.d)                                           # 服务看过一遍，本机就有第二份
+        ops.maintain(self.d)                                       # 服务处理了写请求，本机就有第二份
         rc, out = cli("todo", str(self.p))
         self.assertEqual(rc, 0, out)
         self.assertNotIn("补回来", out)
@@ -37,6 +37,15 @@ class Todo(Base):
 
 
 class Help(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for guard in (mock.patch.dict(os.environ, MDNOTE_DATA=tmp.name, MDNOTE_PORT="49392"),
+                      mock.patch.object(mdnote, "notify", return_value=None),
+                      mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("帮助不应联网"))):
+            guard.start()
+            self.addCleanup(guard.stop)
+
     def test_commands_in_the_overview_can_be_used_as_written(self):
         """帮助最上面那几行里的命令：照着填上，参数要对得上。"""
         seen = []

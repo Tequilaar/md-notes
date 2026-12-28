@@ -111,7 +111,10 @@ release_name() {
 
 copy_release() {                                               # $1 = 名字。先拷到临时文件夹，拷完整了再改成正式的名字
     local name=$1 tmp="$REL/.tmp-$$" why
-    if [ -d "$REL/$name" ]; then touch "$REL/$name"; return 0; fi
+    if [ -d "$REL/$name" ]; then
+        "$PY" -IB "$REL/$name/verify_assets.py" || die "候选版本不完整，保留原来的安装"
+        touch "$REL/$name"; return 0
+    fi
     rm -rf "$tmp"; mkdir -p "$tmp"
     (cd "$SRC" && file_list | COPYFILE_DISABLE=1 /usr/bin/tar -cf - --null -T -) | (cd "$tmp" && /usr/bin/tar -xf -)
     [ -f "$tmp/mdnote.py" ] || { rm -rf "$tmp"; die "拷贝不完整：没有 mdnote.py"; }
@@ -121,6 +124,7 @@ copy_release() {                                               # $1 = 名字。�
     why=$(PYTHONDONTWRITEBYTECODE=1 "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import mdnote_core, mdnote_ops, mdnote_tikz, mdnote_server' "$tmp" 2>&1 >/dev/null) \
         || { rm -rf "$tmp"; die "新拷贝运行不起来（${why##*$'\n'}），没有换上去。原来装的没有动"; }
     [ -f "$tmp/static/index.html" ] || { rm -rf "$tmp"; die "新拷贝运行不起来（少了 static/index.html），没有换上去。原来装的没有动"; }
+    "$PY" -IB "$tmp/verify_assets.py" || die "新拷贝资源不完整，保留原来的安装"
     mv "$tmp" "$REL/$name"
 }
 
@@ -129,10 +133,18 @@ point() {                                                      # point 链接 �
     rm -f "$tmp"; ln -s "$2" "$tmp"; mv -fh "$tmp" "$1"
 }
 
+legacy_command() {
+    local t="$1" dir
+    [ "$(basename "$t")" = mdnote.py ] && [ -f "$t" ] && ! other_install "$t" || return 1
+    dir=$(dirname "$t")
+    [ -f "$dir/mdnote_core.py" ] && [ -f "$dir/mdnote_server.py" ] && [ -f "$dir/static/index.html" ] &&
+        grep -q 'import mdnote_core' "$t" && grep -q 'mdnote-token' "$dir/static/index.html"
+}
+
 link_command() {
     local t; t=$(target "$LINK")
     mkdir -p "$(dirname "$LINK")"
-    if [ -L "$LINK" ] && { [ "$t" = "$CUR/mdnote.py" ] || [ "$(basename "$t")" = mdnote.py ]; }; then
+    if [ -L "$LINK" ] && { [ "$t" = "$CUR/mdnote.py" ] || [ "$t" = "$SRC/mdnote.py" ] || legacy_command "$t"; }; then
         [ "$t" = "$CUR/mdnote.py" ] || say "命令 $(short "$LINK") 原来指向 $(short "$t")，已经改成指向新装的这一份"
         point "$LINK" "$CUR/mdnote.py"
     elif [ -e "$LINK" ] || [ -L "$LINK" ]; then
@@ -213,7 +225,7 @@ note_roots() {
     ROOTS=("$LIB/" "$LINK ")
     [ -d "$LIB" ] && add_root "$(cd "$LIB" && pwd -P)/"
     t=$(target "$LINK")
-    if [ -n "$t" ] && [ "$(basename "$t")" = mdnote.py ] && ! other_install "$t"; then add_root "$t "; add_root "$(phys "$t" || true) "; fi
+    if [ -n "$t" ] && legacy_command "$t"; then add_root "$t "; add_root "$(phys "$t" || true) "; fi
     if [ "${MDNOTE_NO_APP:-}" != 1 ]; then
         APP_IS=$(app_kind)
         if [ "$APP_IS" = old ] && [ "${1:-}" = uninstall ]; then APP_IS=other; fi
@@ -420,7 +432,20 @@ cmd_install() {
     copy_release "$name"
     if [ "$old" != "releases/$name" ]; then
         changed=1
-        if [ -n "$old" ] && [ -d "$LIB/$old" ]; then point "$PREV" "$old"; fi
+        # 从旧格式升级后，同一版的候选、转正式和重装都保留原回退点。
+        # 换到下一版时才把当前版本设为新的回退点。
+        local prev old_version new_version
+        prev=$(target "$PREV")
+        old_version=${old##*/}
+        old_version=${old_version%%+*}
+        new_version=${name%%+*}
+        if [ "${old_version%%rc[0-9]*}" = "${new_version%%rc[0-9]*}" ] && [ -n "$prev" ] &&
+           [ -f "$LIB/$prev/mdnote.py" ] && [ ! -f "$LIB/$prev/mdnote_proposals.py" ] &&
+           [ -f "$LIB/$old/mdnote_proposals.py" ]; then
+            say "保留回退版本 $(basename "$prev")"
+        elif [ -n "$old" ] && [ -d "$LIB/$old" ]; then
+            point "$PREV" "$old"
+        fi
         point "$CUR" "releases/$name"
     fi
     link_command
@@ -450,6 +475,12 @@ cmd_rollback() {
     [ -n "$cur" ] || die "还没有用 install.sh 装过，没有可以退的"
     [ -n "$prev" ] && [ -f "$LIB/$prev/mdnote.py" ] || die "没有上一版可以退（只装过一次，或者上一版的文件夹不在了）"
     [ "$prev" != "$cur" ] || die "上一版和现在是同一份，不用退"
+    find_python
+    "$PY" -IB "$SRC/verify_assets.py" "$LIB/$prev" || die "上一版不完整，保留现在的版本"
+    if [ ! -f "$LIB/$prev/mdnote_proposals.py" ] && [ -f "$LIB/$cur/mdnote_proposals.py" ]; then
+        "$PY" -IB "$LIB/$cur/verify_rollback.py" "$LIB/$prev" || die "请先核对文件，暂未退回"
+        warn "旧版读取时可能写入。未登记的文档、尚未同步的记录和其他设备无法检查。"
+    fi
     note_roots
     point "$CUR" "$prev"
     point "$PREV" "$cur"
@@ -500,7 +531,7 @@ cmd_uninstall() {
     esac
     t=$(target "$LINK")
     if [ -L "$LINK" ]; then
-        case "$t" in "$LIB"/*) rm -f "$LINK"; say "命令删掉了：$(short "$LINK")" ;; *) warn "注意：$(short "$LINK") 指向别处，没有动它" ;; esac
+        case "$t" in "$CUR/mdnote.py") rm -f "$LINK"; say "命令删掉了：$(short "$LINK")" ;; *) warn "注意：$(short "$LINK") 指向别处，没有动它" ;; esac
     fi
     if [ -d "$LIB" ]; then
         case "$LIB" in */lib/md-notes) rm -rf "${LIB:?}"; say "装的那几份删掉了：$(short "$LIB")" ;; *) die "路径不对，没有删：$LIB" ;; esac

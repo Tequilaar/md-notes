@@ -32,16 +32,22 @@
 | 2 | 正文不丢：每次替换前留一版，写入是原子的，别的程序同时写会被发现 | `Doc.write`、`_put`、`keep_version` | Parallel 整组、Misc.test_versions_kept、test_xattr_survives_save |
 | 3 | 批注记录只追加：旧行不重写，坏行留着并报告，读不了就报错，本机第二份能补回来 | `Doc.append`、`events`、`mirror` | Log.test_torn_last_line、test_unreadable_log_is_an_error、test_lost_log_can_come_back |
 | 4 | 批注的位置不乱跳，批注不丢：不做模糊匹配，旧的段名照样认 | `core.split`、`locate`、`ops.place`、`ops.follow` | Anchors 整组、Mark.test_mark_follows_text、Deep.test_names_from_1_1 |
-| 5 | 先同意再改：开着时，AI 改不了已有的正文，要用户点了才算。新加的条目直接进正文，标「待定」和「新加」；注意 `GET /api/doc` 会把排队的新条目写进去 | `core.reconcile`、`Doc.strict`、`ops.suggest`、`decide`、`pending`、`unlinked` | Approval 整组、Review.test_ai_cannot_set_labels_or_touch_plain_md、tests/test_moved.py |
+| 5 | 先同意再改。AI 新增、修改、删除和标签都须审批。受保护文件的外部新增先看差异再认可。读取不合入、不推进认可版 | `core.reconcile`、`Doc.strict`、`mdnote_document`、`mdnote_proposals`、`ops.suggest`、`decide`、`pending`、`unlinked` | Approval、Review.test_ai_cannot_set_labels_or_touch_plain_md、tests/test_approvals.py、tests/test_moved.py |
 | 6 | 只在本机：只听 127.0.0.1，检查 Host、Origin 和口令 | `mdnote_server` | Server.test_guards、test_images_only_if_referenced |
 
 跟着来的几条规矩：
 
-- 批注文件里新的记录种类、新的字段只能是「多出来的」。1.2 的代码要读得了新代码写下的东西，退回上一版才安全。加了新记录的功能，要用 `tests/oldreader.py` 加一个让 1.2 的代码去读的测试。
+- 批注文件里新的记录种类、新的字段只能是「多出来的」。1.2 与 1.3 的代码要读得了新代码写下的东西，退回上一版才安全。加了新记录的功能，要用 `tests/oldreader.py` 测两个旧版。旧版读取会写正文，必须用隔离副本。
 - 规则写在 Python 里（core、ops）。页面要用到推出来的结论，优先让服务算好放进数据里。同一条规则不要有第三份；非要有两份，就加测试把两份钉在一起（见 `tests/test_contract.py`）。页面怎么摆的规矩（按标签看时留下什么、谁放在谁下面、目录）只在 `static/render.js` 里有一份，页面和导出共用，见 DECISIONS。
-- 引用方向：`mdnote_core` 只用标准库；`mdnote_ops` 只引用 core；`mdnote_export` 引用 core、ops、tikz；服务和命令行引用它们；页面只说 HTTP；应用只通过本机 HTTP 和 `mdnote` 命令和工具打交道。
+- 引用方向：`mdnote_core` 只用标准库；拆出的模块按 `tests/test_contract.py` 的 `LAYER` 自底向上引用，`mdnote_ops` 协调操作，`mdnote_export` 引用 core、ops、markup、output、tikz，markup 和 output 只依赖 core 及标准库；服务和命令行引用它们；页面只说 HTTP；应用只通过本机 HTTP 和 `mdnote` 命令和工具打交道。
 - 给用户看的字用平常的中文：短句、常用词，不用箭头和缩写。
 - shell 脚本里，变量后面紧跟着中文时写成 `${名字}`，不写 `$名字`：系统自带的 bash 会把中文的一部分当成变量名，中途停下（有测试）。
+
+## 维护上限
+
+- `tests/test_structure.py` 按物理行数检查。产品超过 500 行复核职责，最多 800 行。测试最多 1000 行。M5 已清空历史超限名单，禁止靠改名、压行和删测试绕过检查。
+- `static/app.js` 统一登记和清理页面监听。先确认失败用例，再修行为，最后单独检验模块搬移。搬移测试类要在 `tests/test_structure.py` 的 `MOVED` 保留原名对应关系。浏览器从 `tests/e2e.mjs` 启动，按场景名和分组验收，缺少两个旧版标签时不能作为发布证据。
+- 单独跑 `node tests/latency.mjs` 测无焦点窗口的通知、取回、页面变化和两帧耗时。另报从命令启动到两帧的耗时，后备检查错开写入时点。仍只用临时资料。
 
 ## 怎么测
 

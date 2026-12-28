@@ -14,6 +14,8 @@ import json
 import os
 import re
 import secrets
+import select
+import socket
 import signal
 import subprocess
 import sys
@@ -35,6 +37,37 @@ GUIDE = "给AI的说明_MD批注.md"
 PORT = core.DEFAULT_PORT
 TOKEN = ""
 STARTED = core.now()
+CHANGES = threading.Condition()
+GENERATION = 0
+
+
+def wake():
+    global GENERATION
+    with CHANGES:
+        GENERATION += 1
+        CHANGES.notify_all()
+
+
+def wait_for_change(d, since, seconds=20, connection=None):
+    end = time.monotonic() + seconds
+    while True:
+        # 切换窗口和文档会中止旧请求，最迟下一次核对时释放对应线程。
+        if connection is not None:
+            try:
+                if select.select([connection], [], [], 0)[0] and not connection.recv(1, socket.MSG_PEEK):
+                    return None
+            except (OSError, ValueError):
+                return None
+        with CHANGES:
+            previous = GENERATION
+        current = ops.rev(d)
+        left = end - time.monotonic()
+        if current != since or left <= 0:
+            return current
+        with CHANGES:
+            CHANGES.wait_for(lambda: GENERATION != previous, timeout=min(1.25, left))
+
+
 IMG_MAX = 25 * 1024 * 1024
 CTYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
           ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
@@ -165,7 +198,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.refuse("Host 不对")
         u = urllib.parse.urlsplit(self.path)
         path, q = urllib.parse.unquote(u.path), {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-        # /api/doc 会把排队的新条目写进正文，所以别的网站发来的不答。命令行、应用和旧一点的 Safari 不带这两个头，照常；从别处点链接打开页面也照常
+        # 跨站页面不能直接读取本机笔记。
         if path.startswith("/api/") and path != "/api/ping" and (not self.origin_ok() or self.headers.get("Sec-Fetch-Site") == "cross-site"):
             return self.refuse("这是从别的网站发来的，不回答")
         self.run(lambda: self.get(path, q))
@@ -194,6 +227,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except subprocess.TimeoutExpired:
                     raise NoteError("还没取下来，请检查网络后再试", 408, state="cloud")
             return self.send_json(200, {"ok": True, "doc": ops.view(d)})
+        if path == "/api/wait":
+            now = wait_for_change(doc(q.get("f")), q.get("rev"), connection=self.connection)
+            if now is None:
+                self.close_connection = True
+                return
+            return self.send_json(200, {"ok": True, "rev": now, "version": core.VERSION, "release": RELEASE})
         if path == "/api/rev":
             # version、release：页面拿来和自己那一版比，不一样就提醒刷新。同一个版本号重装过一次，release 也会变
             return self.send_json(200, {"ok": True, "rev": ops.rev(doc(q.get("f"))), "version": core.VERSION, "release": RELEASE})
@@ -254,6 +293,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/export/reveal":                       # 在访达里显示刚导出的文件：只认导出文件夹里的，只认本机
             return self.send_json(200, {"ok": True, **export.reveal(b.get("name"), self.client_address[0])})
         d = doc(b.get("f"))
+        if path == "/api/poke":
+            # 这是写入通知。第二份记录在明确的写请求中维护，读取始终不写。
+            try:
+                ops.maintain(d)
+            finally:
+                wake()
+            return self.send_json(200, {"ok": True})
         if path == "/api/export":                              # 只读：写一个文件到数据文件夹的 exports，不动 MD 和批注
             r = export.export(d, b, None, bool(b.get("pdf")))
             return self.send_json(200, {"ok": True, **{k: r[k] for k in ("name", "bytes", "notes", "items")}, "pdf": r["pdf"] and Path(r["pdf"]).name})
@@ -269,7 +315,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not act:
             raise NoteError("没有这个地址", 404)
         try:
-            r = act(d, b)
+            with core.WLOCK:
+                if path == "/api/decide" and type(b.get("ok")) is not bool:
+                    raise NoteError("请重新核对建议", 409)
+                if path not in ("/api/begin", "/api/restore-log"):
+                    d.log_here()
+                    if path in ("/api/pending", "/api/restore", "/api/mode", "/api/undo", "/api/fresh"):
+                        if any(n["kind"] == "lost" for n in ops.load(d)["notes"]):
+                            raise NoteError("请先补回缺失的记录", 409)
+                r = act(d, b)
+                ops.maintain(d)
+                wake()
         except (KeyError, TypeError) as e:
             raise NoteError(f"请求缺了内容：{e}")
         self.send_json(200, {"ok": True, "id": r["id"] if isinstance(r, dict) else None, "doc": ops.view(d)})
@@ -281,6 +337,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 ACTIONS = {
+    "/api/begin": lambda d, b: ops.begin(d),
+    "/api/accept-current": lambda d, b: ops.accept_current(d, b),
+    "/api/recognize": lambda d, b: ops.accept_external(d, b),
+    "/api/proposal": lambda d, b: ops.decide_add(d, b),
+    "/api/practice/start": lambda d, b: ops.practice.record(d, "start", {}),
+    "/api/practice/close": lambda d, b: ops.practice.record(d, "close", b),
     "/api/comment": lambda d, b: ops.comment(d, "user", b["unit"], b["text"], b.get("start"), b.get("end"), b.get("base"), b.get("view"), b.get("id"), bool(b.get("ask")), bool(b.get("mark")), b.get("tags")),
     "/api/reply": lambda d, b: ops.reply(d, "user", b["to"], b["text"]),
     "/api/edit": lambda d, b: ops.simple(d, "user", "edit", b["to"], text=b["text"]),
@@ -292,24 +354,26 @@ ACTIONS = {
     "/api/look": lambda d, b: ops.look(d, "user", b["unit"], b.get("row"), b.get("base")),          # 记一次「查过」；row 是表格那一行的段内行号
     "/api/unlook": lambda d, b: ops.unlook(d, "user", b["id"]),                                    # 点错了，这一次不算
     "/api/reanchor": lambda d, b: ops.reanchor(d, b["to"], b["unit"], b["start"], b["end"], b["base"], b.get("view")),
-    "/api/decide": lambda d, b: ops.decide(d, b["to"], bool(b["ok"]), b.get("why", ""), bool(b.get("confirm"))),
+    "/api/decide": lambda d, b: ops.decide(d, b["to"], b["ok"], b.get("why", ""), seen=b),
     "/api/save": lambda d, b: ops.save(d, b["unit"], b["base"], b["text"]),
-    "/api/delete": lambda d, b: ops.delete(d, b["unit"]),
+    "/api/delete": lambda d, b: ops.delete(d, b["unit"], b),
     "/api/undo": lambda d, b: ops.undo(d, b.get("id") or ""),
     "/api/label": lambda d, b: ops.set_label(d, b["unit"], b["value"], b.get("row"), b.get("base")),
-    "/api/add": lambda d, b: ops.add(d, "user", b["kind"], b["unit"], b["title"], b["text"], to=b.get("to") or ""),
+    "/api/add": lambda d, b: ops.add(d, "user", b["kind"], b["unit"], b["title"], b["text"], to=b.get("to") or "", operation_id=b.get("operation_id", "")),
     "/api/place": lambda d, b: ops.insert_after(d, b["unit"], b["base"], int(b["line"]), b["md"]),
     "/api/attempt": lambda d, b: ops.attempt(d, b["unit"], b["md"]),
-    "/api/pending": lambda d, b: ops.pending(d, b.get("unit"), bool(b["keep"]), b.get("seen")),
-    "/api/restore": lambda d, b: ops.restore_all(d),
+    "/api/pending": lambda d, b: ops.pending(d, b.get("unit"), b["keep"], b.get("seen"), request=b),
+    "/api/restore": lambda d, b: ops.restore_all(d, b),
     "/api/restore-log": lambda d, b: d.restore_log() and None,
-    "/api/mode": lambda d, b: ops.set_mode(d, bool(b["strict"]), b.get("rev")),
+    "/api/mode": lambda d, b: ops.set_mode(d, b["strict"], b.get("rev"), b),
     "/api/moved": lambda d, b: ops.relink(d, b["from"]),
-    "/api/fresh": lambda d, b: ops.start_here(d),
+    "/api/fresh": lambda d, b: ops.start_here(d, lambda doc, st: ops.proposals.verified(doc, st, b)),
 }
 
 
 class Server(http.server.ThreadingHTTPServer):
+    # 多个窗口同时请求页面模块时，给尚未被主线程接收的连接留出位置。
+    request_queue_size = 64
     daemon_threads = True
     allow_reuse_address = True
 

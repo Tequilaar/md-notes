@@ -21,7 +21,7 @@ import threading
 import unicodedata
 from pathlib import Path
 
-VERSION = "1.3"          # 唯一的版本号：mdnote --version、/api/ping、页面「更多」、CHANGELOG 最上面一条都跟它走
+VERSION = "1.4"          # 唯一的版本号：mdnote --version、/api/ping、页面「更多」、CHANGELOG 最上面一条都跟它走
 DEFAULT_PORT = 8802
 SF_DATALESS = 0x40000000
 LABELS = ("必抄", "待定", "可删")
@@ -434,6 +434,27 @@ def well_formed(e) -> bool:
     if not (isinstance(e, dict) and isinstance(e.get("id"), str) and isinstance(e.get("t"), str)):
         return False
     t, text = e["t"], lambda *ks: all(isinstance(e.get(k), str) for k in ks)
+    if t in ("propose_add", "add_prepare", "r2_start", "r2_attempt", "r2_correct", "r2_close"):
+        if not text("by", "at"):
+            return False
+        if t == "propose_add":
+            return text("kind", "unit", "title", "text") and e["kind"] in ("item", "example") and all(
+                isinstance(e[k], str) for k in ("module", "to") if k in e)
+        if t == "add_prepare":
+            return text("to", "unit", "before", "after", "accepted_before", "accepted_after", "title")
+        if t == "r2_start":
+            return True
+        if not text("round_id"):
+            return False
+        if t == "r2_close":
+            ids = e.get("included_ids")
+            return isinstance(ids, list) and all(isinstance(k, str) for k in ids)
+        return isinstance(e.get("fact"), dict) and (t == "r2_attempt" or text("replaces"))
+    if t == "r2_title":
+        ids = e.get("targets")
+        return text("unit","title","round_id","at","by") and isinstance(ids,list) and all(isinstance(i,str) for i in ids)
+    if t == "mode" and type(e.get("strict")) is not bool:
+        return False
     if t not in RECORDS:
         return True
     a, step = e.get("anchor"), e.get("step")
@@ -478,42 +499,100 @@ class Doc:
         with WLOCK:
             if os.stat(self.path).st_flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE):
                 raise NoteError("这个文件在访达里上了锁，没有保存。在「显示简介」里取消锁定后再试", 409, code="fixed")
-            base = expect = read_bytes(self.path)             # base：在哪一版上改；expect：现在文件里应该是什么
             for _ in range(4):
-                old = base.decode("utf-8-sig").replace("\r\n", "\n")
+                base = read_bytes(self.path)
+                if len(base) > MAX_MD:
+                    raise NoteError("文件太大，先不保存", 413)
                 try:
-                    new = build(old)
-                except NoteError:
-                    if expect != base:                         # 重来时对不上：把别人的那一版放回去
-                        self._put(base)
-                    raise
-                if new == old and expect == base:
+                    old = base.decode("utf-8-sig").replace("\r\n", "\n")
+                except UnicodeDecodeError:
+                    raise NoteError("正文暂时不是 UTF-8 编码，请核对后重试", 409)
+                new = build(old)
+                if new == old:
                     return old, new
-                self.keep_version(base)
                 data = self._encode(new, base)
-                got = self._put(data)
-                if got is None or got == expect:
+                if len(data) > MAX_MD:
+                    raise NoteError("保存后会超过 20 MB，请先缩短正文", 413)
+                self.keep_version(base)
+                if self.path.stat().st_dev != self.home.stat().st_dev:
+                    raise NoteError("无法在同一磁盘保留原文件，请先用本机副本编辑", 409)
+                # 对调前先独立保存本次输出。外部稍后写回旧内容也能找回这些字。
+                # 包括对调遇到冲突而未成为正文的尝试，不能把它当作写入成功的凭据。
+                self._archive(data, self.home / "versions" / "writes")
+                tmp = self._put(data)
+                try:
+                    got = read_bytes(tmp)
+                except (NoteError, OSError):
+                    self._restore_exchange(tmp, data)
+                    raise
+                if got == base:
+                    self._retain(tmp, "正文已写入")
                     return old, new
-                self.keep_version(got)
-                base, expect = got, data
-            raise NoteError("别的程序一直在改这个文件，这次没有存上", 409)
+                # 保留被换下的文件本身。其他程序可能还拿着它的文件描述符。
+                self._restore_exchange(tmp, data)
+                if not got:
+                    raise NoteError("别的程序正在重写正文，已放回原文件。请稍后核对再保存", 409)
+            raise NoteError("正文一直在变化，已停止保存，请核对最新内容", 409)
 
-    def _put(self, data: bytes) -> bytes | None:
-        """换上新内容，返回被换下来的内容；系统不支持对调时返回 None。"""
+    def _put(self, data: bytes) -> Path:
+        """只对调已经存在的两个文件。成功后由调用方处理旧文件。"""
         tmp = _write_tmp(self.path, data)
         try:
             _copy_meta(self.path, tmp)
-            if _swap(tmp, self.path):
-                return tmp.read_bytes()
-            os.replace(tmp, self.path)
-            return None
-        finally:
+            if not _swap(tmp, self.path):
+                raise NoteError("无法安全对调文件，已停止保存。请检查文件位置和磁盘", 409)
+        except BaseException:
             tmp.unlink(missing_ok=True)
+            raise
+        return tmp
+
+    def _retain(self, tmp: Path, status: str) -> None:
+        """对调下来的文件可能还有程序在写，保留文件本身。"""
+        try:
+            history = ensure_dir(self.home / "versions" / "originals")
+            os.rename(tmp, history / (dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f-") + secrets.token_hex(6) + ".md"))
+            for old_file in sorted(history.glob("*.md"),key=lambda p:p.stat().st_ctime_ns)[:-200]:
+                old_file.unlink(missing_ok=True)
+        except OSError as err:
+            if tmp.exists():
+                raise NoteError(f"{status}，原文件仍在 {tmp}。请核对后继续", 409) from err
+
+    def _restore_exchange(self, tmp: Path, own: bytes) -> None:
+        """发生冲突时先还原文件。恢复途中又有保存，不能丢弃刚被换下的版本。"""
+        expected = own
+        for n in range(4):
+            try:
+                # 先记录将要归还的实际文件，交换之后不能再假定路径仍指向它。
+                before = tmp.stat()
+                value = tmp.read_bytes()
+                self.keep_version(value)
+                if not _swap(tmp, self.path):
+                    break
+                displaced = tmp.read_bytes()
+                if not os.path.samestat(before, self.path.stat()) or self.path.read_bytes() != value:
+                    if displaced != expected:
+                        self.keep_version(displaced)
+                    break
+            except (OSError, NoteError) as err:
+                raise NoteError(f"恢复或备份未完成，请核对正文与保留的文件 {tmp}", 409) from err
+            if displaced == expected:
+                self._retain(tmp, "已放回原文件")
+                if n:
+                    raise NoteError("恢复时另有程序保存，已停止重试，请核对正文和旧版本", 409)
+                return
+            expected = value
+        raise NoteError(f"文件仍在变化，请核对正文与保留的文件 {tmp}", 409)
 
     def keep_version(self, data: bytes) -> None:
-        d = ensure_dir(self.home / "versions")
-        name = f"{dt.datetime.now():%Y%m%d-%H%M%S-%f}.md"
-        (d / name).write_bytes(data)
+        self._archive(data, self.home / "versions")
+
+    def _archive(self, data: bytes, folder: Path) -> None:
+        d = ensure_dir(folder)
+        name = f"{dt.datetime.now():%Y%m%d-%H%M%S-%f}-{secrets.token_hex(3)}.md"
+        with (d / name).open("xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         olds = sorted(x.name for x in d.glob("*.md"))
         last = {n[:8]: n for n in olds}                       # 每天最后一版一直留着
         for n in olds[:-200]:
@@ -530,7 +609,7 @@ class Doc:
             raise NoteError(f"读不了这个文件夹：{e.strerror}", 409, state="denied")
         return [self.path.parent / n for n in sorted(names, key=len)]
 
-    def events(self) -> tuple[list[dict], list[str]]:
+    def events(self, *, conflicts=None) -> tuple[list[dict], list[str]]:
         """所有记录，按时间排好；坏行原样留着，只报告。读失败就抛错，绝不当成「没有批注」。"""
         out, seen, bad = [], {}, []
         for p in self.log_files():
@@ -547,6 +626,8 @@ class Doc:
                 if e["id"] in seen:
                     if seen[e["id"]] == e:
                         continue
+                    if conflicts is not None:
+                        conflicts.add(e["id"])
                     bad.append(f"{p.name} 第 {n} 行的编号和另一条重复，两条都保留")
                     e = {**e, "id": f"{e['id']}~{n}"}
                 seen[e["id"]] = e
@@ -562,6 +643,9 @@ class Doc:
         return None if os.path.dirname(to) == os.path.realpath(self.path.parent) else to
 
     def log_here(self) -> None:
+        twin = self.path.with_suffix(".markdown" if self.path.suffix.lower() == ".md" else ".md")
+        if twin.exists():
+            raise NoteError("这里有同名的 .md 与 .markdown，无法判断批注归属，请先区分文件名", 409)
         """往批注文件里写之前：指到别处的链接不写，免得把一行批注加到不相干的文件末尾。"""
         if (to := self.log_away()):
             raise NoteError(AWAY.format(to), 409)
@@ -609,7 +693,9 @@ class Doc:
         new = [e for e in events if e["id"] not in have]
         if new and write:
             ensure_dir(self.home)
-            with open(p, "ab") as f:
+            with open(p, "ab+") as f:
+                if f.tell() and os.pread(f.fileno(), 1, f.tell() - 1) != b"\n":
+                    f.write(b"\n")
                 f.write(b"".join(json.dumps(e, ensure_ascii=False).encode("utf-8", "replace") + b"\n" for e in new))
         self._lost = [e for i, e in have.items() if i not in ids]
         return len(self._lost)
@@ -633,7 +719,7 @@ class Doc:
         def marked(t):
             return is_sheet(t) or bool(re.match(
                 r"---[ \t]*\n(?:(?!---).*\n)*?format:[ \t]*course-notes?(?:-v[0-9]+)?[ \t]*\n", t[:2000]))
-        return any(marked(t) for t in (text, self.accepted() or ""))   # 开头被删掉或文件被清空，也不会因此放行
+        return marked(text) or self.accepted() is not None or (self.home / "had-baseline").is_file()   # 开头被删掉或文件被清空，也不会因此放行
 
     @property
     def acc_path(self) -> Path:
@@ -642,30 +728,55 @@ class Doc:
     def accepted(self) -> str | None:
         try:
             return self.acc_path.read_bytes().decode("utf-8")
-        except OSError:
+        except FileNotFoundError:
             return None
+        except (OSError, UnicodeDecodeError) as e:
+            raise NoteError("读不了已认可的版本，已暂停修改。请先核对本机记录", 409) from e
 
     def accept_text(self, text: str) -> None:
         ensure_dir(self.home)
         tmp = self.acc_path.with_name(f"accepted.{os.getpid()}.{threading.get_ident()}.tmp")      # 两个程序可能同时写
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, self.acc_path)
+        flag = self.home / "had-baseline"
+        if not flag.exists():
+            flag.touch()
 
 
 def reconcile(acc: str, disk: str) -> tuple[list[dict], list[dict], list[str]]:
-    """认可的版本 和 磁盘上的版本 一段一段比。返回 (页面显示的各段, 待决定的改动, 直接收下的新段)。"""
+    """认可的版本 和 磁盘上的版本 一段一段比。返回 (页面显示的各段, 待决定的改动, 等待认可的新段)。"""
     A, B = split(acc), split(disk)
+    # 只有一行普通标题改名，正文、位置和其余原文逐字相同。子段的路径跟着
+    # 变化，不能把整棵子树算作删除和新增。多处改动仍分别核对，不猜配对。
+    if acc != disk and len(A) == len(B):
+        diff = [i for i, (a, b) in enumerate(zip(A, B)) if a["raw"] != b["raw"]]
+        if len(diff) == 1:
+            i = diff[0]
+            a, b = A[i], B[i]
+            if (a["level"] and a["level"] == b["level"] and not a["id"] and not b["id"]
+                    and a["key"] != b["key"] and index(A, b["key"]) < 0 and index(B, a["key"]) < 0
+                    and a["raw"].partition("\n")[1:] == b["raw"].partition("\n")[1:]):
+                for child in B[i:subtree(B,i)]:
+                    child["locked"] = True
+                new, version = b["raw"], b["hash"]
+                B[i].update(raw=a["raw"], title=a["title"], hash=a["hash"])
+                return B, [dict(key=b["key"],kind="changed",old=a["raw"],new=new,
+                                v=version,renamed=True)], []
     amap, bkeys = {p["key"]: p for p in A}, {p["key"] for p in B}
     show, pending, fresh, gone = [], [], [], [a for a in A if a["key"] not in bkeys]
     for p in B:
         a = amap.get(p["key"])
         if a is None:
-            twin = next((g for g in gone if (g["level"], g["title"], g["hash"]) == (p["level"], p["title"], p["hash"])), None)
-            if twin:                                           # 只是上级标题变了，自己一字没动：不算不见了
-                gone.remove(twin)
+            # 删去上级后原样留下的子段，随上级一起恢复。换成新上级则分开核对。
+            parent = next((q for q in reversed(show) if 0 < q["level"] < p["level"]), None)
+            old = [g for g in gone if (g["level"], g["title"], g["hash"]) ==
+                   (p["level"], p["title"], p["hash"])]
+            if len(old) == 1 and (parent is None or parent["key"] in amap) and any(
+                    old[0]["key"].startswith(g["key"] + "/") for g in gone):
+                gone.remove(old[0])
             else:
                 fresh.append(p["key"])
-            show.append(dict(p))
+            show.append({**p, "locked": True})
         elif a["hash"] == p["hash"]:
             show.append(dict(p))
         else:

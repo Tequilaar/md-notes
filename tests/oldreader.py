@@ -15,26 +15,35 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG = "v1.2"
-FILES = ("mdnote.py", "mdnote_core.py", "mdnote_ops.py", "mdnote_server.py", "mdnote_tikz.py")
-_code = []
+_code = {}
 
 
 def old_code(tag: str = TAG):
-    """取出 tag 那一版的 Python 代码，返回放它的文件夹；取不到返回 None。同一次运行只取一遍，结束时删掉。"""
-    if _code:
-        return _code[0]
-    git, out = shutil.which("git"), None
-    if git:
+    """每个提交独立取出全部 Python 模块。禁止意外导入工作区版本。"""
+    git = shutil.which("git")
+    if not git:
+        return None
+
+    def read(*args):
+        return subprocess.run([git, "-C", str(ROOT), *args], capture_output=True, check=True, timeout=30).stdout
+    try:
+        commit = read("rev-parse", "--verify", tag + "^{commit}").decode().strip()
+    except (subprocess.SubprocessError, OSError):
+        return None
+    key = tag, commit
+    if key not in _code:
         tmp = Path(tempfile.mkdtemp(prefix="mdnote-old-"))
         atexit.register(shutil.rmtree, tmp, True)
-        try:
-            for f in FILES:
-                (tmp / f).write_bytes(subprocess.run([git, "-C", str(ROOT), "show", f"{tag}:{f}"], capture_output=True, check=True, timeout=30).stdout)
-            out = tmp
-        except (subprocess.SubprocessError, OSError):
-            out = None
-    _code.append(out)
-    return out
+        for f in read("ls-tree", "-r", "--name-only", commit).decode().splitlines():
+            if f.startswith("mdnote") and f.endswith(".py") and "/" not in f:
+                (tmp / f).write_bytes(read("show", commit + ":" + f))
+        probe = ("import sys,pathlib; sys.path.insert(0,sys.argv[1]); import mdnote_core as c,mdnote_server; "
+                 "assert pathlib.Path(c.__file__).resolve().parent==pathlib.Path(sys.argv[1]).resolve(); print(c.VERSION)")
+        got = subprocess.check_output([sys.executable, "-IB", "-c", probe, str(tmp)], cwd=tmp, timeout=20).decode().strip()
+        if got != tag.removeprefix("v"):
+            raise RuntimeError(f"预期 {tag}，实际加载了 {got}")
+        _code[key] = tmp
+    return _code[key]
 
 
 def run(code: Path, data, *args, inp: str = "", **env):

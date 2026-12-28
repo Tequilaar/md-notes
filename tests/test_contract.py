@@ -15,12 +15,36 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import mdnote_core as core, mdnote_ops as ops
 from tests import oldreader
-from tests.test_core import SHEET
+from tests.actions import approve_all
+from tests.core_fixture import SHEET
 
 GUIDE = "给AI的说明_MD批注.md"
-MODULES = ("mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_export", "mdnote_server", "mdnote")
-MAY_IMPORT = {"mdnote_core": set(), "mdnote_ops": {"mdnote_core"}, "mdnote_tikz": {"mdnote_core"}, "mdnote_export": {"mdnote_core", "mdnote_ops", "mdnote_tikz"},
-              "mdnote_server": {"mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_export"}, "mdnote": {"mdnote_core", "mdnote_ops", "mdnote_server", "mdnote_tikz", "mdnote_export"}}
+MAY_IMPORT = {
+    "mdnote_markup": {"mdnote_core"},
+    "mdnote_tikz": {"mdnote_core"},
+    "mdnote_export": {"mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_output", "mdnote_markup"},
+    "mdnote_server": {"mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_export"},
+    "mdnote": {"mdnote_core", "mdnote_ops", "mdnote_server", "mdnote_tikz", "mdnote_export"},
+}
+LAYER = (
+    ("mdnote_core",), ("mdnote_tables", "mdnote_output"), ("mdnote_lookups", "mdnote_entries"),
+    ("mdnote_history", "mdnote_threads"), ("mdnote_storage",), ("mdnote_document",),
+    ("mdnote_comments", "mdnote_proposals"), ("mdnote_practice",), ("mdnote_ops",),
+)
+for i, group in enumerate(LAYER):
+    for name in group:
+        MAY_IMPORT[name] = {m for lower in LAYER[:i] for m in lower}
+MODULES = tuple(sorted(p.stem for p in ROOT.glob("mdnote*.py")))
+
+
+def scripts():
+    return [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "static").rglob("*.js"))
+            if not set(p.parts).intersection({"katex", "markdown-it"})]
+
+
+def app_source():
+    return "\n".join(read(f) for f in scripts() if f not in ("static/render.js", "static/export.js"))
+
 
 
 def read(name: str) -> str:
@@ -66,7 +90,7 @@ def subcommands() -> list:
 
 class Constants(unittest.TestCase):
     def test_labels_kinds_and_agents_are_the_same_on_both_sides(self):
-        app, render = read("static/app.js"), read("static/render.js")
+        app, render = app_source(), read("static/render.js")
         self.assertEqual(js_list(render, "LABELS"), list(core.LABELS))
         self.assertIn("LABELS = R.LABELS", app, "页面的标签要从 render.js 拿，不另写一份")
         self.assertEqual(js_list(render, "KINDS"), list(ops.KINDS))
@@ -77,7 +101,7 @@ class Constants(unittest.TestCase):
 
     def test_one_filter_rule_for_the_page_and_the_export(self):
         """按标签看时留下什么：只在 render.js 的 keep 里写一次。页面和导出都问它，谁也不另写一份。"""
-        app, runner, render, py = read("static/app.js"), read("static/export.js"), read("static/render.js"), read("mdnote_export.py")
+        app, runner, render, py = app_source(), read("static/export.js"), read("static/render.js"), read("mdnote_export.py")
         self.assertEqual(len(re.findall(r"\bfunction keep\(", render)), 1)
         self.assertEqual(app.count("R.keep("), 2, "页面问两次：点筛选时定下显示哪些（filter），画的时候问哪些段不显示（marks）")
         self.assertEqual(runner.count("R.keep("), 1)
@@ -89,7 +113,8 @@ class Constants(unittest.TestCase):
         self.assertIn("if (k.items.has(p.key)) trs(p).filter(r => k.row(r.dataset.lab)).forEach(r => rows.add(p.key + rowText(r)));", app)
         self.assertIn("S.shown = { items: k.items, rows };", app)
         self.assertNotRegex(app + runner, r"\.includes\(\s*(?:l|only|S\.filter)\s*\)", "「这一行的标签对不对得上」只在 keep 里判断")
-        for name, src in (("static/export.js", runner), ("mdnote_export.py", py)):
+        for name, src in (("static/export.js", runner), ("mdnote_export.py", py),
+                          ("mdnote_markup.py", read("mdnote_markup.py"))):
             for label in core.LABELS:
                 self.assertNotIn(label, src, f"{name} 里不该按某一个标签写规则")
         self.assertNotRegex(app, r"===\s*'必抄'|'必抄'\s*===", "页面里不该再有「必抄时怎样」的判断，问 R.keep")
@@ -99,14 +124,14 @@ class Constants(unittest.TestCase):
 
     def test_the_page_gets_version_and_guide_from_the_server(self):
         import mdnote_server as srv
-        page, app = read("static/index.html"), read("static/app.js")
+        page, app = read("static/index.html"), app_source()
         for k in ("{{TOKEN}}", "{{VERSION}}", "{{RELEASE}}", "{{GUIDE}}"):
             self.assertEqual(page.count(k), 1, k)
         self.assertIn("meta[name=mdnote-version]", app)
         self.assertIn("meta[name=mdnote-release]", app)
         self.assertTrue((ROOT / srv.GUIDE).is_file())
         self.assertEqual(srv.GUIDE, GUIDE)
-        self.assertRegex(core.VERSION, r"^\d+\.\d+(\.\d+)?$")
+        self.assertRegex(core.VERSION, r"^\d+\.\d+(\.\d+)?(rc[1-9]\d*)?$")
         self.assertNotIn(core.VERSION, app + page, "版本号只写在 mdnote_core.VERSION 一处")
 
     def test_minimum_python_is_written_the_same_everywhere(self):
@@ -126,6 +151,7 @@ class Constants(unittest.TestCase):
 class Imports(unittest.TestCase):
     def test_direction(self):
         std = getattr(sys, "stdlib_module_names", None)          # 3.10 起才有；没有就只查自己人之间的方向
+        self.assertEqual(set(MODULES), set(MAY_IMPORT))
         for name in MODULES:
             tree, seen = ast.parse(read(name + ".py")), set()
             for n in ast.walk(tree):
@@ -141,7 +167,7 @@ class Imports(unittest.TestCase):
 
     def test_the_page_and_tests_do_not_reach_into_the_data_folder_layout(self):
         """页面只说 HTTP：静态文件里不出现本机记录文件夹的路径。"""
-        for f in ("static/app.js", "static/render.js", "static/index.html"):
+        for f in [*scripts(), "static/index.html"]:
             self.assertNotIn(".local/share", read(f), f)
 
 
@@ -150,7 +176,7 @@ class Commands(unittest.TestCase):
         have, guide, readme = subcommands(), read(GUIDE), read("README.md")
         self.assertGreaterEqual(len(have), 14)
         self.assertEqual(len(have), len(set(have)))
-        named = lambda text: set(re.findall(r"\bmdnote[ \t]+([a-z][a-z-]*)", text))
+        named = lambda text: set(re.findall(r"\bmdnote[ \t]+([a-z][a-z0-9-]*)", text))
         self.assertEqual(sorted(named(guide) - set(have)), [], "「给AI的说明」里写了不存在的命令")
         self.assertEqual(sorted(named(readme) - set(have)), [], "README 里写了不存在的命令")
         self.assertEqual(sorted(set(have) - named(guide) - named(readme)), [], "这些命令哪份说明里都没提")
@@ -217,11 +243,23 @@ class Changelog(unittest.TestCase):
         released = [re.match(r"(\d+(?:\.\d+)+)", h) for h in heads[1:]]
         self.assertTrue(all(released), heads)
         vers = [m[1] for m in released]
-        self.assertEqual(vers[0], core.VERSION)
+        if "rc" in core.VERSION:
+            candidate = core.VERSION.split("rc")[0]
+            self.assertIn("候选版 `" + core.VERSION + "`", read("CHANGELOG.md").split("\n## " + vers[0])[0])
+            self.assertGreater(tuple(map(int,candidate.split("."))), tuple(map(int,vers[0].split("."))))
+        else:
+            self.assertEqual(vers[0], core.VERSION)
         self.assertEqual(vers, sorted(vers, key=lambda v: [int(x) for x in v.split(".")], reverse=True), "新的在上")
         for v, body in zip(vers, re.split(r"^## +.+$", read("CHANGELOG.md"), flags=re.M)[2:]):
             for line in ("格式和命令：", "能不能直接退回："):
                 self.assertEqual(body.count(line), 1, f"{v} 少了固定的一行「{line}」")
+
+    def test_candidate_has_release_notes(self):
+        sections = re.split(r"^## +.+$", read("CHANGELOG.md"), flags=re.M)
+        body = sections[1 if "rc" in core.VERSION else 2]
+        for field in ("格式和命令：", "能不能直接退回："):
+            self.assertEqual(body.count(field), 1, field)
+        self.assertNotIn("可直接新增条目", read("manifest.toml"))
 
     def test_every_new_server_address_is_listed(self):
         """1.2 以后多出来的服务地址，更新记录里都要写到。"""
@@ -253,19 +291,19 @@ class OldReader(unittest.TestCase):
     def test_old_code_reads_what_the_new_code_wrote(self):
         d = core.Doc(self.p)
         core.remember(d)
-        ops.view(d)
+        ops.open_document(d)
         c = ops.comment(d, "user", "L-02", "为什么？", 10, 14, ask=True)["id"]
         ops.comment(d, "user", "L-02", "", 10, 14, mark=True)
         s = ops.suggest(d, "claude", "L-02", "每个量词都要变。", "每跨过一个量词都要变。", "更准")["id"]
         ops.decide(d, s, True)
         ops.add(d, "codex", "item", "L", "新条目", "内容。")
-        ops.view(d)
+        approve_all(d)
         ops.forget("没有这个编号")
         other = self.p.with_name("T.md")                          # 接过一次记录的文件夹里多了 moved.jsonl，记录文件夹里多了 forgotten.jsonl
         other.write_text(SHEET, encoding="utf-8")
         o = core.Doc(other)
         core.remember(o)
-        ops.view(o)
+        ops.open_document(o)
         ops.forget(o.id)
         os.rename(other, other.with_name("U.md"))
         ops.moved(str(other), str(other.with_name("U.md")))
@@ -292,7 +330,7 @@ class OldReader(unittest.TestCase):
         """1.3 新加的三种记录（look、lookoff、tag）和跟着改名的那一行：1.2 读到就跳过，别的照常；它接着写，这些记录一行不少。"""
         d = core.Doc(self.p)
         core.remember(d)
-        ops.view(d)
+        ops.open_document(d)
         raw = lambda k: next(p for p in ops.view(d)["parts"] if p["key"] == k)
         row = next(n for n, l in enumerate(raw("L-01")["raw"].split("\n")) if "否定 ∀" in l)
         a = ops.look(d, "user", "L-02")["id"]

@@ -150,6 +150,7 @@ def cmd_status(a) -> int:
         except NoteError:
             continue
         sug, ans = sum(x["state"] == "open" for x in st["suggestions"]) + len(st["pending"]), sum(c["status"] == "answered" for c in st["comments"])
+        sug += len(st["fresh"]) + sum(x["state"] in ("open", "check") for x in st["adds"])
         waiting += sug + ans
         items.append({"id": i, "title": p.stem, "url": f"http://127.0.0.1:{core.DEFAULT_PORT}/#f={i}",
                       "subtitle": "，".join(x for x in (f"{sug} 处改动等你决定" if sug else "", f"{ans} 条批注有新回答" if ans else "") if x) or "没有等你看的"})
@@ -241,7 +242,11 @@ def cmd_todo(a) -> int:
         print(f"  {c['id']}  {c['unit'] or '文件开头'}：{''.join(f'[{t}]' for t in c['tags'])}{' '.join(c['text'].split())[:120]}")
     for x in st["adds"]:
         if x["state"] == "open":
-            print(f"已记下、还没放进正文：「{x.get('title')}」（{WHO.get(x['by'])}）。用户打开网页时会编号并放进去")
+            print(f"已记下、还没放进正文：「{x.get('title')}」 {x['id']}（{WHO.get(x['by'])}）。等待用户批准")
+        elif x["state"] == "check":
+            print(f"请核对上次的新增 {x['id']}，可能已保存，不能重复发送。")
+    if st["fresh"]:
+        print(f"工具外新增了 {len(st['fresh'])} 段，等用户查看后认可。")
     for x in refused:
         print(f"没能加进去：「{x.get('title')}」（{WHO.get(x['by'])}）原因：{x.get('why')}")
     for p in st["pending"]:
@@ -350,24 +355,10 @@ def cmd_short(a) -> int:
     return 0
 
 
-def merged_as(d: Doc, eid: str) -> str | None:
-    """服务开着就让它马上放进正文，返回编号。服务没开、或者沙盒里连不上，就等用户打开网页。"""
-    if d.id not in core.known() or not (port := running()):
-        return None
-    try:
-        urllib.request.urlopen(f"http://127.0.0.1:{port}/api/doc?f={d.id}", timeout=6).read()
-    except (OSError, urllib.error.URLError):
-        return None
-    return next((e.get("unit") for e in d.events()[0] if e["t"] == "merged" and e.get("to") == eid), None)
-
-
 def cmd_add(a) -> int:
     d, by = Doc(a.file), me(a)
     e = ops.add(d, by, a.kind, a.unit, a.title, stdin_text("内容"), getattr(a, "module", None) or "", getattr(a, "to", None) or "")
-    uid = merged_as(d, e["id"])
-    lab = "" if a.kind == "example" else "，标签先是「待定」"                    # 题目没有标签
-    print(f"已放进正文，编号 {uid}{lab}，页面上标着「新」。" if uid else
-          f"已记下 {e['id']}。用户打开网页时会编号并放进正文{lab}；在那之前 show 和 check 里看不到它，todo 里会列出来。")
+    print(f"已提出新增 {e['id']}，等用户查看差异并批准。正文未变。")
     return 0
 
 
@@ -430,6 +421,47 @@ def cmd_export(a) -> int:
     return 0
 
 
+def cmd_practice(a):
+    d = Doc(a.file)
+    action = a.cmd[3:]
+    if action == "stats":
+        data = ops.practice.stats(ops.load(d))
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+    payload, who = {}, "user"
+    if action in ("attempt", "correct"):
+        try:
+            payload = json.loads(stdin_text("作答记录"))
+        except ValueError:
+            raise NoteError("请输入一份有效的 JSON 作答记录")
+        who = me(a)
+    elif action == "start":
+        ops.begin(d)
+    elif action == "close":
+        if not a.confirm:
+            raise NoteError("封存后不能再记分，请由本人核对后加 --confirm")
+        payload["included_ids"] = sorted(a.include or [])
+    result = ops.practice.record(d, action, payload, who, getattr(a, "redo", False))
+    print(json.dumps({"id": result}, ensure_ascii=False))
+    return 0
+
+
+def notify(d):
+    """写入已经完成。仅通知已有的本机服务，失败留给文件检查。"""
+    try:
+        home = core.data_dir()
+        port = core.read_json(home / "server.json", {}).get("port")
+        if not port or not ping(port):
+            return
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/poke",
+            data=json.dumps({"f": d.id}).encode(),
+            headers={"X-Mdnote-Token": (home / "token").read_text().strip(), "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=0.4) as answer:
+            answer.read()
+    except (OSError, ValueError, NoteError):
+        pass
+
+
 def main(argv=None) -> int:
     data = os.environ.get("MDNOTE_DATA")
     if data and not os.path.isabs(data):                           # 写成相对路径的先补成完整的：服务在家目录里启动，不然它用的就是另一个文件夹
@@ -446,6 +478,16 @@ def main(argv=None) -> int:
             q.add_argument("--by", help="claude / codex / gemini")
         q.set_defaults(f=f)
         return q
+    cmd("r2-start", cmd_practice, "启用本文件的二轮练习")
+    q = cmd("r2-attempt", cmd_practice, "从标准输入记录已核对的一次作答", by=True)
+    q.add_argument("--redo", action="store_true", help="同题确实重新独立做过")
+    q = cmd("r2-correct", cmd_practice, "追加对原作答的更正", by=True)
+    q.add_argument("--redo", action="store_true", help="更正题源或小问后，确认与同题旧记录属于两次独立作答")
+    q = cmd("r2-close", cmd_practice, "本人核对后封存本轮")
+    q.add_argument("--confirm", action="store_true")
+    q.add_argument("--include", action="append", help="已核对的事件编号，每条写一次")
+    q = cmd("r2-stats", cmd_practice, "查询本轮统计和原始记录")
+    q.add_argument("--json", action="store_true")
     q = cmd("open", cmd_open, "打开页面（可带一个 MD 文件）：装了「MD 批注」应用就在它的窗口里，没装就用默认浏览器", file=False)
     q.add_argument("file", nargs="?")
     q.add_argument("--browser", action="store_true", help="这一次用默认浏览器打开")
@@ -470,7 +512,7 @@ def main(argv=None) -> int:
     q.add_argument("--why", required=True, help="一句话理由")
     q.add_argument("--delete", action="store_true", help="建议删掉整段（不用标准输入）")
     q.add_argument("--re", help="重新提一条被退回的建议：写那条的编号")
-    q = cmd("add", cmd_add, "新加一个条目（内容从标准输入读）", by=True)
+    q = cmd("add", cmd_add, "提议新增一个条目（内容从标准输入读）", by=True)
     q.add_argument("unit", help="题型或模块，例如 D5")
     q.add_argument("--to", choices=[k for k in ops.KINDS if k != "题目"], help="题型下面的哪一类")
     q.add_argument("--title", required=True)
@@ -508,7 +550,11 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     ops.KEEP = a.cmd == "serve"
     try:
-        return a.f(a)
+        result = a.f(a)
+        if result == 0 and a.cmd in ("r2-start", "r2-attempt", "r2-correct", "r2-close", "reply", "short",
+                                     "add", "example", "suggest", "label", "delete"):
+            notify(Doc(a.file))
+        return result
     except NoteError as e:
         print("mdnote：" + str(e), file=sys.stderr)
         return 1

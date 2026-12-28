@@ -6,7 +6,8 @@ sys.path.insert(0, str(ROOT))
 import mdnote_core as core, mdnote_ops as ops
 from mdnote_core import Doc
 from tests import oldreader
-from tests.test_core import SHEET, Base
+from tests.actions import approve_all
+from tests.core_fixture import SHEET, Base
 
 OTHER = "---\nformat: cheatsheet-v1\n---\n\n# 另一份\n\n## M · 别的\n\n### M-01 完全不同\n标签：必抄\n\n这里的内容和那一份一点也不一样。\n"
 
@@ -82,6 +83,8 @@ class Moved(Base):
         ops.relink(d, self.d.id)
         self.assertEqual(d.accepted(), acc)
         self.kept(before)
+        self.assertNotIn("新条目", new.read_text(encoding="utf-8"))
+        approve_all(d)
         v = ops.view(d)
         self.assertEqual([(p["kind"], p["key"]) for p in v["pending"]], [("changed", "L-02")])
         self.assertIn("每个量词都要变。", self.part("L-02", v)["raw"])
@@ -94,6 +97,7 @@ class Moved(Base):
         p.write_text(OTHER, encoding="utf-8")
         d = Doc(p)
         ops.suggest(d, "claude", "M-01", "一点也不一样", "完全不一样", "顺口")     # 只有 AI 用命令行写过：是第一次用
+        ops.begin(d)
         st = ops.load(d)
         self.assertIsNone(st["loose"])
         self.assertEqual(d.accepted(), OTHER)
@@ -257,6 +261,7 @@ class Moved(Base):
         new = self.move(self.dir / "换了名字.md")
         self.rewrite(new)
         d = Doc(new)
+        ops.begin(d)
         self.assertEqual((ops.load(d)["loose"], ops.view(d)["notes"]), (None, []))
         mine = d.accepted()
         self.assertEqual(mine, new.read_text(encoding="utf-8"))
@@ -327,6 +332,7 @@ class Moved(Base):
         before = tree(self.data)
         new = self.move(self.root / "别处" / "改了名.md")
         d = Doc(new)
+        ops.begin(d)
         self.assertIsNone(ops.load(d)["loose"])
         self.assertIn("新位置已经有自己的记录", str(self.raises("--aside", ops.moved, str(self.p), str(new))))
         r = ops.moved(str(self.p), str(new), aside=True)

@@ -350,6 +350,125 @@ class Install(Base):
         self.assertIn("static/index.html", out)
         self.assertEqual((self.cur(), gone(pid)), (a, False))
 
+    def test_missing_export_dependency_stays_on_previous_copy(self):
+        self.assertEqual(self.sh()[0], 0)
+        first = self.cur()
+        for module in ("mdnote_markup.py", "mdnote_output.py"):
+            with self.subTest(module=module):
+                (self.src / module).unlink()
+                try:
+                    rc, out = self.sh()
+                    self.assertNotEqual(rc, 0, out)
+                    self.assertEqual(self.cur(), first)
+                    self.assertEqual(self.cli("--version"), core.VERSION)
+                finally:
+                    shutil.copy(ROOT / module, self.src / module)
+
+    def test_nested_assets_and_other_link(self):
+        other = self.tmp / "其他" / "mdnote.py"
+        other.parent.mkdir()
+        other.write_text("这里是另一条命令")
+        self.link.parent.mkdir(parents=True)
+        self.link.symlink_to(other)
+        self.assertEqual(self.sh()[0],0)
+        first = self.cur()
+        self.assertEqual(self.link.resolve(),other)
+        part = "static/ui-practice.js"
+        (self.src / part).unlink()
+        rc, out = self.sh()
+        self.assertNotEqual(rc,0)
+        self.assertIn("ui-practice.js",out)
+        self.assertEqual(self.cur(),first)
+        shutil.copy(ROOT / part, self.src / part)
+        self.change()
+        self.assertEqual(self.sh()[0],0)
+        second = self.cur()
+        self.assertNotEqual(second,first)
+        self.assertEqual(self.sh("rollback")[0],0)
+        (self.lib / second / part).unlink()
+        for args in [(),("rollback",)]:
+            rc,out = self.sh(*args)
+            self.assertNotEqual(rc,0,out)
+            self.assertEqual(self.cur(),first)
+        self.assertEqual(self.sh("uninstall")[0],0)
+        self.assertEqual(self.link.resolve(),other)
+
+    @unittest.skipUnless(GIT, "需要旧版源码")
+    def test_actual_upgrade_guard_old_queue_and_return(self):
+        old = self.tmp / "旧安装来源"
+        old.mkdir()
+        archive = subprocess.run([GIT, "-C", str(ROOT), "archive", "v1.3"],capture_output=True)
+        if archive.returncode:
+            self.skipTest("缺 v1.3，未回退演练")
+        subprocess.run(["tar", "-xf", "-", "-C", str(old)], input=archive.stdout, check=True)
+        rc,out = self.sh(src=old)
+        self.assertEqual(rc,0,out)
+        first = self.cur()
+        def execute(code):
+            setup = ("import sys; sys.path.insert(0,sys.argv[1]); "
+                     "import mdnote_core as c, mdnote_ops as o; d=c.Doc(sys.argv[2]); ")
+            return subprocess.check_output([sys.executable,"-IB","-c",setup+code,
+                                           str(self.lib/"current"),str(self.md)],env=self.env,text=True).strip()
+        before = self.md.read_bytes()
+        execute("c.remember(d); o.view(d); d.event('add','claude',kind='item',unit='L',"
+                "title='旧提议',text='等待审核的旧提议',at='2099-01-01T10:00:00.110Z')")
+        rc,out = self.sh()
+        self.assertEqual(rc,0,out)
+        second = self.cur()
+        rc,out = self.sh("rollback")
+        self.assertNotEqual(rc,0,out)
+        self.assertIn("自动写入",out)
+        self.assertEqual(self.cur(),second)
+        self.assertEqual(self.md.read_bytes(),before)
+        execute("o.begin(d); o.add(d,'codex','item','L','新的提议','同样等待'); o.maintain(d)")
+        self.assertEqual(execute("print(len(o.view(d)['proposals']))"),"2")
+        self.cli("r2-start",str(self.md))
+        rc,out = self.sh("rollback")
+        self.assertEqual(rc,0,out)
+        self.assertEqual(self.cur(),first)
+        execute("o.view(d); o.view(d)")
+        self.assertEqual(self.md.read_bytes(),before)
+        rc,out = self.sh("rollback")
+        self.assertEqual(rc,0,out)
+        self.assertEqual(self.cur(),second)
+        self.assertEqual(execute("o.begin(d); v=o.view(d); print(len(v['proposals']),bool(v['practice']))"),"2 True")
+        self.assertEqual(self.md.read_bytes(),before)
+
+    @unittest.skipUnless(GIT, "需要旧版源码")
+    def test_keep_formal_rollback_across_multiple_candidates(self):
+        old = self.tmp / "旧安装来源"
+        old.mkdir()
+        archive = subprocess.run([GIT, "-C", str(ROOT), "archive", "v1.3"],capture_output=True)
+        if archive.returncode:
+            self.skipTest("缺 v1.3，未回退演练")
+        subprocess.run(["tar", "-xf", "-", "-C", str(old)], input=archive.stdout, check=True)
+        self.assertEqual(self.sh(src=old)[0],0)
+        stable = self.cur()
+        # 不依赖工作区当前是候选还是正式版。覆盖候选升级、转正式及同版重装。
+        spec = self.src / "mdnote_core.py"
+        base = spec.read_bytes()
+        for i, version in enumerate(("1.4rc1","1.4rc2","1.4rc3","1.4rc4","1.4","1.4")):
+            spec.write_bytes(base)
+            self.change(version,mark=f"试装{i}")
+            rc, out = self.sh()
+            self.assertEqual(rc,0,out)
+            self.assertEqual(self.cli("--version"),version)
+            self.assertEqual(self.cur("previous"),stable,version)
+        latest = self.cur()
+        self.assertEqual(self.cur("previous"),stable)
+        self.assertTrue((self.lib/stable/"mdnote.py").is_file())
+        self.assertNotEqual(self.cli("--version"), "1.3")
+        rc,out = self.sh("rollback")
+        self.assertEqual(rc,0,out)
+        self.assertEqual((self.cur(),self.cli("--version")),(stable,"1.3"))
+        self.assertEqual(self.sh("rollback")[0],0)
+        self.assertEqual(self.cur(),latest)
+        spec.write_bytes(base)
+        self.change("1.5",mark="下一版")
+        rc, out = self.sh()
+        self.assertEqual(rc,0,out)
+        self.assertEqual(self.cur("previous"),latest)
+
     def test_old_python_is_refused(self):
         fake = self.tmp / "python3"
         fake.write_text("#!/bin/sh\nexit 1\n")
@@ -600,7 +719,8 @@ class App(Base):
         self.assertEqual(self.cli("--version"), core.VERSION)     # 命令照样装好了
 
     def test_a_failed_build_is_reported_and_the_old_app_stays(self):
-        self.assertEqual(self.sh()[0], 0)
+        rc, out = self.sh()
+        self.assertEqual(rc, 0, out)
         (self.src / "app/build.sh").write_text("#!/bin/bash\necho 编译不过 >&2\nexit 1\n", encoding="utf-8")
         self.change(mark="B")
         rc, out = self.sh()
