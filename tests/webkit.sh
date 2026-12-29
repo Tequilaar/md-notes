@@ -6,5 +6,7 @@ cd "$(dirname "$0")/.." || exit 1
 t=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/mdnote-wk.XXXXXX")" && pwd -P); mkdir "$t/课程 W"; cp tests/sample.md "$t/课程 W/Test_CheatSheet.md"
 B=app/build.noindex/wk; mkdir -p app/build.noindex; [ $B -nt tests/wk.swift ] || swiftc -o $B tests/wk.swift 2>/dev/null || exit 1
 export MDNOTE_DATA="$t/data" MDNOTE_PORT=$((8700 + $$ % 90)) MDNOTE_OPEN_DRYRUN=1 MDNOTE_PICK_FAKE=
-u=$(./mdnote.py open --no-browser "$t/课程 W/Test_CheatSheet.md"); $B "$u" "${1:-$t/shot.png}"; rc=$?
+cp tests/fixtures/round2/complete.md "$t/课程 W/复习.md"
+v=$(./mdnote.py open --no-browser "$t/课程 W/复习.md")
+u=$(./mdnote.py open --no-browser "$t/课程 W/Test_CheatSheet.md"); $B "$u" "${1:-$t/shot.png}" "$v"; rc=$?
 ./mdnote.py stop >/dev/null; rm -rf "$t"; exit $rc

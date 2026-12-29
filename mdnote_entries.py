@@ -107,7 +107,9 @@ def compose(d: Doc, a: dict, parts: list[dict], text: str, ev: list[dict]) -> tu
     if not title:
         raise NoteError("缺标题")
     ai = a.get("by") != "user"
-    if ai and not core.is_sheet(text) and not core.is_sheet(d.accepted() or ""):
+    if "cheatsheet-v2" in core._formats(text) or "cheatsheet-v2" in core._formats(d.accepted() or ""):
+        raise NoteError("新版复习稿不能用 add 或 example 新增。请在对话中给出可核对的 Markdown 草稿和插入位置。", 422)
+    if ai and not core.is_sheet(text, include_notes=False) and not core.is_sheet(d.accepted() or "", include_notes=False):
         raise NoteError("这个文件不是 cheat sheet（开头没有 format: cheatsheet-v1），不能用 add / example 加编号条目。普通的 MD 请用 mdnote suggest：把旁边的一句放进「原文」，在「改成」里连它一起写")
     kind = " ".join((a.get("to") or "").split())
     if kind and kind not in KINDS:

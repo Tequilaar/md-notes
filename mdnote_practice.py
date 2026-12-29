@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
-import fcntl
 import json
 import re
 
 import mdnote_core as core
+import mdnote_platform as platform
+import mdnote_structure as structure
 from mdnote_core import NoteError
 from mdnote_document import load
 from mdnote_tables import KINDS
@@ -154,12 +155,36 @@ def catalog_mode(st):
     return "items" if any(core.is_item(p) and p["key"] not in st["fresh"] for p in st["parts"]) else "headings"
 
 
+def projection(parts):
+    """新版目录与页码共用。旧稿返回 None，损坏的声明返回空目录，不能回退到所有标题。"""
+    if not parts or parts[0]["level"] or "format" not in parts[0]["raw"].lower():
+        return None
+    text = core.joined(parts)
+    # 待认可时展示段可能有旧偏移或改名前的标题。单独切展示文本，只对齐逐段相等的正文，
+    # 不把重建的键、偏移传给页面或写入。歧义时停用投影。
+    locked = any(p.get("locked") for p in parts)
+    source = core.split(text) if locked else parts
+    result = structure.parse(text, source)
+    if result["schema"] != "v2" and result["valid"]:
+        return None
+    if locked and [p["raw"] for p in source] != [p["raw"] for p in parts]:
+        return {}
+    positions = {p["key"]: i for i, p in enumerate(source)}
+    return {positions[obj["key"]]: obj for group in ("blocks", "points")
+            for obj in result[group] if obj["valid"]}
+
+
 def catalog(st):
     parts = st.get("catalog_parts") or st["parts"]
-    items = [p for p in parts if core.is_item(p)]
-    if catalog_mode(st) == "headings":
+    layout = projection(parts)
+    if layout is not None:
+        items = [parts[i] for i, obj in layout.items() if obj["kind"] == "point"
+                 and obj["id"] == parts[i]["key"]]
+    elif catalog_mode(st) == "headings":
         items = [p for p in parts if p["level"] and p["key"] and
                  not (p["id"] and core.EX_RE.search(p["id"]))]
+    else:
+        items = [p for p in parts if core.is_item(p)]
     ambiguous = duplicates(st)
     return {p["key"]: p["title"] for p in items if p["id"] not in ambiguous and p["key"] not in st["fresh"]}
 
@@ -240,6 +265,19 @@ def _page_code(p):
 def sections(parts, rows=None):
     """每个题型和它下方的条目、例题及解答属于同一页。目录与统计共用。"""
     pages = []
+    layout = projection(parts)
+    if layout is not None:
+        for i, block in layout.items():
+            if block["kind"] != "block":
+                continue
+            end = core.subtree(parts, i)
+            keys = [p["key"] for p in parts[i:end]]
+            page = dict(key=parts[i]["key"], title=parts[i]["title"], keys=keys, numbered=True, code=block["id"])
+            if rows is not None:
+                page.update(summary({k: rows[k] for j, k in enumerate(keys, i)
+                                     if k in rows and layout.get(j, {}).get("kind") == "point"}))
+            pages.append(page)
+        return pages
     markers, skip_until = {}, 0
     for i,p in enumerate(parts):
         if i < skip_until or not p["level"] or not p["key"]:
@@ -335,8 +373,7 @@ def stats(st):
 
 def record(d, action, payload, by="user", redo=False):
     """稳定的本机锁涵盖读取、去重与写入，主日志另用原来的追加锁。"""
-    with core.WLOCK, (core.ensure_dir(d.home) / "practice.lock").open("a+b") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with core.WLOCK, platform.file_lock(core.ensure_dir(d.home) / "practice.lock"):
         st = load(d)
         check_write(d, st)
         snapshot = stats(st)

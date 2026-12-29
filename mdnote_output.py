@@ -6,58 +6,12 @@ import hashlib
 import html as htmllib
 import os
 import re
-import stat
 import tempfile
 from pathlib import Path
 
 import mdnote_core as core
+from mdnote_platform import identity, check, replace_export as replace, is_reparse_or_link
 from mdnote_core import Doc, NoteError
-
-
-def identity(path: Path):
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode):
-        raise NoteError("输出位置已经换了，请重新导出", 409)
-    with path.open('rb') as f:
-        if not os.path.samestat(info, os.fstat(f.fileno())):
-            raise NoteError("输出位置刚被替换，请重新导出", 409)
-        content = hashlib.sha256()
-        for block in iter(lambda: f.read(1024 * 1024), b''):
-            content.update(block)
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, content.digest())
-
-
-def check(files):
-    for path, approved in files.items():
-        try:
-            if identity(path) == approved:
-                continue
-        except OSError:
-            pass
-        raise NoteError(f"排版时输出文件变了，已停止替换。请核对 {path.name}", 409)
-
-
-def replace(tmp: Path, path: Path, approved) -> None:
-    try:
-        check({path: approved})
-        own = identity(tmp)
-        if not core._swap(tmp, path):
-            raise NoteError("这个磁盘不能安全替换导出文件，请另起文件名", 409)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    # 从这里起，临时位置上可能是别人刚刚写的版本，不能无条件清理。
-    try:
-        if identity(tmp) == approved:
-            tmp.unlink()
-            return
-        if identity(path) == own and core._swap(tmp, path) and identity(tmp) == own:
-            tmp.unlink()
-            raise NoteError("导出时目标被换过，已放回后来文件。请核对后重试", 409)
-    except (OSError, NoteError) as err:
-        if not tmp.exists() and isinstance(err, NoteError):
-            raise
-    raise NoteError(f"导出时同时发生保存。请核对 {path} 和保留的文件 {tmp}", 409)
 
 
 def _stage(folder: Path, data: bytes, mode: int) -> Path:
@@ -127,7 +81,7 @@ def _ours(p: Path) -> tuple[bool, str]:
         return GEN in top, ""
     q = p.parent / pdf
     try:                                                       # 内容得和当时做出来的一模一样：用户后来放在这个名字上的别的 PDF，不算
-        same = q.is_file() and not q.is_symlink() and q.stat().st_size <= 512 * 1024 * 1024 and _print(q.read_bytes()) == mark
+        same = q.is_file() and not is_reparse_or_link(q) and q.stat().st_size <= 512 * 1024 * 1024 and _print(q.read_bytes()) == mark
     except OSError:
         same = False
     return GEN in top, pdf if same else ""
@@ -150,7 +104,7 @@ def _place(d: Doc, out: str | None, when: dt.datetime) -> tuple[Path, str, str, 
     if not folder.is_dir():
         raise NoteError(f"没有这个文件夹：{folder}")
     p = folder / p.name                                        # 只认到文件夹这一层；文件名本身是个链接的话，不跟着它走
-    if p.is_symlink():
+    if is_reparse_or_link(p):
         raise NoteError(f"这个位置是一个指向别处的链接（替身），写进去会改到它指的那个文件，所以没有导出：{p}。换一个文件名")
     if not os.path.lexists(p):
         return folder, stem, p.name, False, ""

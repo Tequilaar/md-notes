@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 import mdnote_core as core
+import mdnote_platform as platform
 from mdnote_core import NoteError
 
 PREAMBLE = r"""\documentclass{article}
@@ -31,17 +32,7 @@ TAIL = r"""
 \end{preview}
 \end{document}
 """
-# openin_any 拦不住 XeTeX 用绝对路径读文件，所以交给系统的沙盒：读不到用户的文件，也不能写到别处、不能联网
-SANDBOX = """(version 1)
-(allow default)
-(deny network*)
-(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/etc")
-  (subpath "/private/var/folders") (subpath "/private/var/tmp") (subpath "/private/var/log") (subpath "/private/var/root"))
-(allow file-read-data (subpath "{t}") (subpath "{home}/Library/Fonts") (subpath "{home}/Library/texlive") (subpath "{home}/Library/texmf"))
-(deny file-write*)
-(allow file-write* (subpath "{t}") (subpath "{home}/Library/texlive") (subpath "/dev"))
-"""
-PATHS = "/Library/TeX/texbin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+PATHS = getattr(platform.backend, "PATHS", os.environ.get("PATH", ""))
 SLOTS = threading.Semaphore(2)
 
 
@@ -64,10 +55,9 @@ def svg(code: str, extra: str = "") -> str:
     with SLOTS, tempfile.TemporaryDirectory(prefix="mdnote-tikz-") as t:
         Path(t, "p.tex").write_text(src, encoding="utf-8")
         env = {**os.environ, "PATH": PATHS, "openin_any": "p", "openout_any": "p", "TEXMFOUTPUT": t}
-        box = SANDBOX.format(t=os.path.realpath(t), home=Path.home())
-        jail = ["/usr/bin/sandbox-exec", "-p", box] if os.path.exists("/usr/bin/sandbox-exec") else []
+        cmd = [xe, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "p.tex"]
         try:                                                   # 不许 LaTeX 运行别的命令，也不许它读写这个临时文件夹以外的文件
-            r = subprocess.run([*jail, xe, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "p.tex"],
+            r = subprocess.run(platform.tikz_sandbox(cmd, t),
                                cwd=t, env=env, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
             raise NoteError("画图超过一分钟，已停下", 408)

@@ -432,14 +432,17 @@ cmd_install() {
     copy_release "$name"
     if [ "$old" != "releases/$name" ]; then
         changed=1
-        # 从旧格式升级后，同一版的候选、转正式和重装都保留原回退点。
-        # 换到下一版时才把当前版本设为新的回退点。
+        # 从旧格式升级后，同一主次版本的候选、补丁和重装都保留原回退点。
         local prev old_version new_version
         prev=$(target "$PREV")
         old_version=${old##*/}
         old_version=${old_version%%+*}
         new_version=${name%%+*}
-        if [ "${old_version%%rc[0-9]*}" = "${new_version%%rc[0-9]*}" ] && [ -n "$prev" ] &&
+        old_version=${old_version%%rc[0-9]*}
+        new_version=${new_version%%rc[0-9]*}
+        if [ "${old_version%.*.*}" != "$old_version" ]; then old_version=${old_version%.*}; fi
+        if [ "${new_version%.*.*}" != "$new_version" ]; then new_version=${new_version%.*}; fi
+        if [ "$old_version" = "$new_version" ] && [ -n "$prev" ] &&
            [ -f "$LIB/$prev/mdnote.py" ] && [ ! -f "$LIB/$prev/mdnote_proposals.py" ] &&
            [ -f "$LIB/$old/mdnote_proposals.py" ]; then
             say "保留回退版本 $(basename "$prev")"

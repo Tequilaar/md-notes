@@ -1,4 +1,5 @@
 import { blockMenu } from './ui-blocks.js';
+import { warning } from './ui-structure.js';
 import { practiceMenu } from './ui-practice.js';
 import { decisions } from './ui-approval.js';
 import { esc, LABELS, $, VERSION, GUIDE, bar, notice, toc, WHO, S, h, btn, toast } from './ui-base.js';
@@ -7,6 +8,11 @@ import { draw, foldAll, goto, showToc, filter, countOn } from './ui-reader.js';
 import { rvFit, rvSync, review, search, searchKey } from './ui-review.js';
 import { row } from './ui-cards.js';
 import { homeOf, orphan, restore, copy, setEdit } from './ui-editor.js';
+
+const mac = /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+export const modifier = e => mac ? e.metaKey : e.ctrlKey;
+export const shortcut = mac ? '⌘' : 'Ctrl+';
+const short = path => path.replace(/^(?:[a-z]:)?[\\/](?:Users|home)[\\/][^\\/]+/i, '~');
 
 /* ---------------------------------------------------------------- 顶栏 */
 function waiting() {
@@ -25,7 +31,7 @@ function head() {
   const find = h('input', { type: 'search', placeholder: '查找或跳转', 'aria-label': '查找或跳转', autocomplete: 'off', oninput: e => search(e.target), onfocus: e => search(e.target), onkeydown: searchKey, onblur: () => { if (menuEl && menuEl.dataset.find) closeMenu(); } });
   bar.replaceChildren(
     btn('目录', () => showToc(toc.hidden), 'tocb', { title: '显示或收起左边的目录', 'aria-expanded': String(!toc.hidden), 'aria-controls': 'toc' }),
-    btn('', e => fileMenu(e.currentTarget), 'name', { html: `<b>${esc(d.name)}</b><small><bdi>${esc(d.dir.replace(/^\/Users\/[^/]+/, '~'))}</bdi></small>`, title: d.dir }),
+    btn('', e => fileMenu(e.currentTarget), 'name', { html: `<b>${esc(d.name)}</b><small><bdi>${esc(short(d.dir))}</bdi></small>`, title: d.dir }),
     h('span', { id: 'live' }), btn('有新内容', refresh, 'sync', {id:'sync-state', hidden:!S.held, 'aria-live':'polite'}), find, btn(S.edit ? '编辑中' : '编辑', () => setEdit(!S.edit), 'edb' + (S.edit ? ' on' : ''), { title: S.edit ? '点一下关掉，之后只能批注和标记' : '打开后才能改正文', 'aria-pressed': String(S.edit) }), btn('更多', e => moreMenu(e.currentTarget), '', { 'aria-haspopup': 'menu' }));
   updateHead();
 }
@@ -36,7 +42,7 @@ function updateHead() {
   rvFit();                                                 /* 先看「过标签」还该不该开着，「过标签」那个按钮才画得对 */
   live.replaceChildren(...[
 
-    d.undo && btn(`撤销「${d.undo}」`, () => undo(d.undo_id), 'bare', { title: '只撤销这一次改动（⌘Z）' }),
+    d.undo && btn(`撤销「${d.undo}」`, () => undo(d.undo_id), 'bare', { title: `只撤销这一次改动（${shortcut}Z）` }),
     n > 0 && btn(`待我看 ${n}`, next, 'todo'),
     d.sheet && h('span.seg', { role: 'group', 'aria-label': '按标签显示' },
       S.study?.page && h('span.label-scope', {title:'标签数量按全文计算，过标签会跨块'}, '全文'),
@@ -130,12 +136,17 @@ function copyForAI() {
 function notices() {
   if (S.masked) { notice.textContent = off ? '正在重新连接' : ''; return; }
   const d = S.doc, out = [];
+  const issues = d?.structure?.diagnostics.filter(x => x.severity === 'error');
+  if (issues?.length) {
+    const expanded = notice.querySelector('.read-warning details[open]')?.dataset.snapshot === d.structure.snapshot;
+    out.push(warning(d,issues,copy,expanded));
+  }
   if (off) out.push(h('div.err', {}, h('span', {}, '本机的服务停了。你写的字还在这一页；从 Dock 重新打开「MD 批注」后会自动接上。')));
   if (stale) out.push(h('div', {}, h('span', {}, '工具换过版本了，这一页还是原来的。刷新以后才用上现在的版本；没保存的字会留着。'), btn('刷新', () => location.reload(), 'main')));
   if (d) {
     decisions(d, out);
     for (const n of d.notes) if (n.kind === 'moved') {      /* 文件搬过家或改过名：本机以前的记录还在旧路径名下，先问，不悄悄从头开始 */
-      const unsure = n.from.length > 0 && n.from.every(x => x.unsure), one = n.from.length === 1 && !unsure && n.from[0], short = p => p.replace(/^\/Users\/[^/]+/, '~'), names = n.from.map(x => short(x.path)).join('、');
+      const unsure = n.from.length > 0 && n.from.every(x => x.unsure), one = n.from.length === 1 && !unsure && n.from[0], names = n.from.map(x => short(x.path)).join('、');
       const say = one ? `它看起来是从「${short(one.path)}」搬过来或改了名的。`
         : unsure ? `以前用过一个同名的文件「${names}」，现在那里找不到了；可是内容差得多，工具拿不准是不是同一份。是同一份的话，让 AI 运行 mdnote moved --changed 旧路径 新路径 接上。`      /* 拿不准的只提醒，不给按钮 */
         : '如果它是搬过来或改过名的，让 AI 运行 mdnote moved 旧路径 新路径 接上' + (n.from.length ? '；旧路径可能是：' + names : '') + '。';

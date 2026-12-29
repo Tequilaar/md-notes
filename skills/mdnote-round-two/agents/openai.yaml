@@ -1,0 +1,4 @@
+interface:
+  display_name: "MD 批注 · 二轮复习"
+  short_description: "按课程范围建 v2 复习稿，隔离保留卷，接续带练并在本人结束后整理"
+  default_prompt: "用 $mdnote-round-two 核对本课允许的练习和旧题，隔离保留卷及同源答案，首次建稿用 v2，按停点带练，到我明确说学习结束后再集中整理。"

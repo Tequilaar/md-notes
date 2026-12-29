@@ -25,8 +25,11 @@ import urllib.parse
 from pathlib import Path
 
 import mdnote_core as core
+import mdnote_platform as platform
 import mdnote_export as export
 import mdnote_ops as ops
+import mdnote_maintain as maintain_v2
+import mdnote_collect as collect
 import mdnote_tikz as tikz
 from mdnote_core import Doc, NoteError
 
@@ -97,8 +100,7 @@ def guide() -> str:
     """给 AI 的说明在哪里，页面「复制给 AI」时写进去。装好的用 current 那个不随版本变的路径；家目录写成 ~。"""
     cur = HERE.parent.parent / "current"
     at = cur if RELEASE and cur.resolve() == HERE else HERE
-    p, home = str(at / GUIDE), str(Path.home())
-    return "~" + p[len(home):] if p.startswith(home + "/") else p
+    return platform.display_dir(str(at / GUIDE))
 
 
 def log(msg: str) -> None:
@@ -107,19 +109,7 @@ def log(msg: str) -> None:
 
 
 def pick_file() -> str | None:
-    fake = os.environ.get("MDNOTE_PICK_FAKE")
-    if fake is not None:
-        return fake or None
-    script = ["activate", 'POSIX path of (choose file of type {"net.daringfireball.markdown", "md", "markdown"} with prompt "选一个 Markdown 文件")']
-    try:
-        r = subprocess.run(["osascript", *[x for l in script for x in ("-e", l)]], capture_output=True, text=True, timeout=600)
-    except subprocess.TimeoutExpired:
-        raise NoteError("选择文件的窗口一直没有关，已放弃", 408)
-    if r.returncode:
-        if "-128" in r.stderr:
-            return None
-        raise NoteError("打不开选择文件的窗口：" + r.stderr.strip()[:200], 500)
-    return r.stdout.strip() or None
+    return platform.pick_md_file()
 
 
 def doc(i) -> Doc:
@@ -133,7 +123,7 @@ def recent() -> list[dict]:
     out = []
     for i, f in core.known().items():
         p = Path(f["path"])
-        out.append({"id": i, "name": p.stem, "dir": str(p.parent).replace(str(Path.home()), "~"), "opened": f["opened"], "state": core.file_state(p)})
+        out.append({"id": i, "name": p.stem, "dir": platform.display_dir(str(p.parent)), "opened": f["opened"], "state": core.file_state(p)})
     return sorted(out, key=lambda x: x["opened"], reverse=True)
 
 
@@ -216,14 +206,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             return self.send(204, b"", "image/x-icon")
         if path == "/api/ping":
-            return self.send_json(200, {"app": "mdnote", "version": core.VERSION, "release": RELEASE, "started_at": STARTED, "data": core.sha(str(core.data_dir()))})
+            return self.send_json(200, {"app": "mdnote", "version": core.VERSION, "release": RELEASE, "started_at": STARTED,
+                                        "data": core.sha(str(core.data_dir())), "read_only": self.server.read_only})
         if path == "/api/files":
             return self.send_json(200, {"ok": True, "files": recent()})
         if path == "/api/doc":
             d = doc(q.get("f"))
             if q.get("fetch"):                                 # 用户点了「重试」：让系统去 iCloud 取，最多等 25 秒
                 try:
-                    subprocess.run(["/bin/cat", str(d.path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+                    platform.hydrate_cloud(d.path)
                 except subprocess.TimeoutExpired:
                     raise NoteError("还没取下来，请检查网络后再试", 408, state="cloud")
             return self.send_json(200, {"ok": True, "doc": ops.view(d)})
@@ -265,10 +256,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not hmac.compare_digest(self.headers.get("X-Mdnote-Token", "").encode(), TOKEN.encode()):
             return self.refuse("页面太旧了，刷新后再试（没保存的字会留着）")
         u = urllib.parse.urlsplit(self.path)
+        if u.path == "/api/shutdown" and (not TOKEN or any(
+                len(self.headers.get_all(k, [])) != 1 for k in ("Host", "Origin", "X-Mdnote-Token"))):
+            return self.refuse("停止服务需要明确的本机来源和口令")
+        if self.server.stopping:
+            return self.refuse("服务正在停止")
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         self.run(lambda: self.post(u.path, q))
 
     def post(self, path: str, q: dict) -> None:
+        if self.server.read_only and path not in ("/api/begin", "/api/shutdown"):
+            self.close_connection = True  # 请求体未读，不能复用连接
+            raise NoteError("当前处于只读模式，已禁止修改", 501)
         if path == "/api/image":
             data = self.body(IMG_MAX)                          # 先把请求体读完：没读就回答，剩下的会被当成这条连接上的下一个请求
             return self.send_json(200, {"ok": True, "path": ops.save_image(doc(q.get("f")), data)})
@@ -277,6 +276,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert isinstance(b, dict)
         except (ValueError, AssertionError):
             raise NoteError("请求格式不对")
+        if self.server.read_only and path == "/api/begin":
+            return self.send_json(200, {"ok": True, "id": None, "doc": ops.view(doc(b.get("f")))})
+        if path == "/api/shutdown":
+            with core.WLOCK:
+                self.server.stopping = True
+            self.close_connection = True
+            try:
+                self.send_json(200, {"ok": True})
+            finally:
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
         if path == "/api/open":
             p = b.get("path") or pick_file()
             if not p:
@@ -309,7 +319,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True})
         if path == "/api/reveal":
             if not os.environ.get("MDNOTE_OPEN_DRYRUN"):
-                subprocess.Popen(["open", "-R", str(d.path)])
+                platform.reveal_path(d.path)
             return self.send_json(200, {"ok": True})
         act = ACTIONS.get(path)
         if not act:
@@ -337,6 +347,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 ACTIONS = {
+    "/api/v2/collect": collect.apply,
+    "/api/v2/maintain": maintain_v2.apply,
     "/api/begin": lambda d, b: ops.begin(d),
     "/api/accept-current": lambda d, b: ops.accept_current(d, b),
     "/api/recognize": lambda d, b: ops.accept_external(d, b),
@@ -372,10 +384,15 @@ ACTIONS = {
 
 
 class Server(http.server.ThreadingHTTPServer):
+    stopping = False
     # 多个窗口同时请求页面模块时，给尚未被主线程接收的连接留出位置。
     request_queue_size = 64
     daemon_threads = True
     allow_reuse_address = True
+
+    def __init__(self, *args, **kwargs):
+        self.read_only = os.environ.get("MDNOTE_READ_ONLY") == "1"
+        super().__init__(*args, **kwargs)
 
 
 def pid_file() -> Path:

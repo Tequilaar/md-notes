@@ -1,12 +1,16 @@
 import { initSession } from './ui-session.js';
+import { initCollect } from './ui-collect.js';
 import { initReader } from './ui-reader.js';
 import { initReview } from './ui-review.js';
+import { initMaintain } from './ui-maintain.js';
 import { initEditor } from './ui-editor.js';
-import { initApproval, recentRemoval } from './ui-approval.js';
+import { initSplit } from './ui-split.js';
+import { initPeek, dismissReading } from './ui-peek.js';
+import { initApproval, recentRemoval, disarm } from './ui-approval.js';
 import { $, docEl, S, slim, composing } from './ui-base.js';
-import { undo, call, open, refresh, home } from './ui-session.js';
-import { closeMenu } from './ui-bar.js';
-import { nodes, draw, back, stay, reveal, showToc, spot, jump } from './ui-reader.js';
+import { undo, call, open, refresh, home, act, done } from './ui-session.js';
+import { closeMenu, menu, item, modifier, shortcut } from './ui-bar.js';
+import { nodes, draw, back, stay, reveal, showToc, spot, jump, media } from './ui-reader.js';
 import { search } from './ui-review.js';
 import { source, ranges, measure, band, lastLook, cards, later, layout, pick } from './ui-cards.js';
 import { hidePop, probe, compose, images, drop, inField } from './ui-editor.js';
@@ -23,31 +27,35 @@ function resize(node, fn) {
   clean(() => observer.disconnect());
 }
 const bindings = {on, resize, clean};
+initCollect(bindings);
 initSession(bindings);
 initReader(bindings);
 initReview(bindings);
 initApproval(bindings);
+initSplit(bindings);
+initPeek(bindings);
 initEditor(bindings);
+initMaintain(bindings, {modifier, shortcut, act, done, media, jump, item, menu, disarm, hidePop});
 on(window, 'pagehide', e => {
   if (!e.persisted) for (const fn of cleanups.splice(0).reverse()) fn();
 });
 
 /* ---------------------------------------------------------------- 键盘和启动 */
 on(document, 'keydown', e => {
-  if (S.masked || composing(e)) return;
-  if (e.metaKey && e.altKey && e.code === 'KeyM') { e.preventDefault(); probe(); if (S.sel) compose(S.sel); }
+  if (S.masked || composing(e) || dismissReading(e)) return;
+  if (modifier(e) && e.altKey && e.code === 'KeyM') { e.preventDefault(); probe(); if (S.sel) compose(S.sel); }
   else if (e.key === 'Escape') { closeMenu(); if (slim.matches) showToc(false, true); hidePop(); if (S.tray) drop(); S.move = null; if (S.active && !inField(e.target)) pick(null); }
-  else if (e.metaKey && !e.shiftKey && !e.altKey && e.key === 'z' && S.doc && !inField(e.target)) {
+  else if (modifier(e) && !e.shiftKey && !e.altKey && e.key === 'z' && S.doc && !inField(e.target)) {
     const recent = recentRemoval() || lastLook();
     if (recent || S.doc.undo || S.removing === S.id) e.preventDefault();
     if (e.repeat || S.removing === S.id) return;
     if (recent) recent.back();
     else if (S.doc.undo) undo(S.doc.undo_id, `撤销了「${S.doc.undo}」`);
   }
-  else if (e.metaKey && e.key === 'k' && S.doc) { e.preventDefault(); $('#bar input').focus(); }
+  else if (modifier(e) && e.key === 'k' && S.doc) { e.preventDefault(); $('#bar input').focus(); }
 });
 on(window, 'resize', later);
-on(slim, 'change', () => { showToc(!slim.matches && localStorage.toc !== '0', true); });
+on(slim, 'change', () => { if (!S.split) showToc(!slim.matches && localStorage.toc !== '0', true); });
 on(window, 'scroll', () => { if (!S.spotRaf) S.spotRaf = requestAnimationFrame(() => { S.spotRaf = 0; spot(); }); }, { passive: true });
 on(window, 'popstate', e => {
   const x = e.state;

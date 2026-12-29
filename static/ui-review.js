@@ -221,15 +221,22 @@ export function clearSearch() { hits = []; hit = 0; }
 function search(inp) {
   if (S.masked) return;
   const q = key(inp.value), out = [];
-  if (!q) for (const p of S.doc.parts) { if (p.level && (S.doc.parts.some(isKind) ? p.level <= 3 : p.level <= 3 || isItem(p) || lone(p))) out.push({ k: p.key, t: norm(p.title), d: p.level, g: LABELS.includes(p.label) ? p.label : '' }); }
+  if (!q && S.doc.structure) {
+    for (const {p} of R.toc(S.doc.parts,false,S.doc.structure)) {
+      out.push({k:p.key, t:norm(R.readingName(p,S.readRoles)), d:p.level, g:''});
+    }
+  }
+  else if (!q) for (const p of S.doc.parts) { if (p.level && (S.doc.parts.some(isKind) ? p.level <= 3 : p.level <= 3 || isItem(p) || lone(p))) out.push({ k: p.key, t: norm(p.title), d: p.level, g: LABELS.includes(p.label) ? p.label : '' }); }
   else {
     for (const p of S.doc.parts) {
-      const t = norm(p.raw), i = t.replace(/\s+/g, '').toLowerCase().indexOf(q);
+      const obj = S.doc.structure?.by_key[p.key];
+      const t = norm(R.readingRaw(p.raw,obj)), i = t.replace(/\s+/g, '').toLowerCase().indexOf(q);
       if (i < 0) continue;
       const own = key(p.title).includes(q), up = S.doc.parts.slice(0, S.doc.parts.indexOf(p)).reverse().find(x => x.id && x.level < p.level);
       let a = 0; for (let n = 0; n < i; a++) if (!/\s/.test(t[a])) n++;
-      const closed = hidesAnswer(p) && nodes.get(p.key).inn.hidden;
-      out.push({ k: p.key, t: (up && !p.id ? up.id + ' · ' : '') + (norm(p.title) || '开头'), s: closed ? '在解答里（没有显示出来）' : own ? '' : '…' + t.slice(Math.max(0, a - 12), a + 46).replace(/\s+/g, ' '), w: own ? 0 : 1 });
+      const inner = nodes.get(p.key).inn;
+      const closed = obj ? obj.kind === 'answer' && !!inner.closest('[hidden]') : hidesAnswer(p) && inner.hidden;
+      out.push({ k: p.key, t: (up && !p.id ? (S.readRoles.get(up.key)?.badge || up.id) + ' · ' : '') + (norm(R.readingName(p,S.readRoles)) || '开头'), s: closed ? '在解答里（没有显示出来）' : own ? '' : '…' + t.slice(Math.max(0, a - 12), a + 46).replace(/\s+/g, ' '), w: own ? 0 : 1 });
     }
     out.sort((a, b) => a.w - b.w);
     for (const c of S.doc.comments) if ([c, ...c.replies].some(m => key(m.text).includes(q))) out.push({ c: c.id, t: '批注', s: norm(c.text).slice(0, 60), done: c.status === 'resolved' });
@@ -244,7 +251,8 @@ function choose() {
   const x = hits[hit], q = $('#bar input').value.trim();
   closeMenu(); $('#bar input').blur();
   if (!x) return;
-  if (x.c) { if (x.done) { S.done = true; draw(); } goto(x.c); } else { reveal(x.k); if (q) toast(`在「${x.t}」里`); }
+  if (x.c) { if (x.done) { S.done = true; draw(); } goto(x.c); }
+  else { if (S.doc.structure) jump(x.k); else reveal(x.k); if (q) toast(`在「${x.t}」里`); }
 }
 function searchKey(e) {
   if (composing(e)) return;

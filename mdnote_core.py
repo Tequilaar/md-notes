@@ -7,36 +7,29 @@
 """
 from __future__ import annotations
 
-import contextlib
-import ctypes
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
 import re
 import secrets
-import stat
 import threading
 import unicodedata
 from pathlib import Path
 
-VERSION = "1.4"          # 唯一的版本号：mdnote --version、/api/ping、页面「更多」、CHANGELOG 最上面一条都跟它走
+import mdnote_platform as platform
+from mdnote_platform import NoteError, file_state, canonical_path as on_disk
+from mdnote_anchors import CTX, _common_prefix, _common_suffix, find_all, locate
+
+VERSION = "1.5"          # 唯一的版本号：mdnote --version、/api/ping、页面「更多」、CHANGELOG 最上面一条都跟它走
 DEFAULT_PORT = 8802
-SF_DATALESS = 0x40000000
+SF_DATALESS = getattr(platform.backend, "SF_DATALESS", 0)
 LABELS = ("必抄", "待定", "可删")
 AGENTS = ("claude", "codex", "gemini")
 LOG_SUFFIX = ".批注.jsonl"
 MIRROR = "comments.mirror.jsonl"          # 批注的第二份，在本机的数据文件夹里
 MAX_MD = 20 * 1024 * 1024
-CTX = 32
 WLOCK = threading.RLock()          # 同一个服务里，所有「读 → 改 → 写」都在这把锁里
-
-
-class NoteError(Exception):
-    def __init__(self, msg: str, status: int = 400, **extra):
-        super().__init__(msg)
-        self.status, self.extra = status, extra
 
 
 # ---------------------------------------------------------------- 小工具
@@ -55,7 +48,7 @@ def data_dir() -> Path:
                         "试验和测试：设一个临时的 MDNOTE_DATA（要启动服务的话，再设一个临时的 MDNOTE_PORT）。\n"
                         "平时用：运行 ./install.sh，装好以后用 mdnote 命令。\n"
                         "确实要让这一份用真正的记录：加上 MDNOTE_LIVE=1。")
-    return Path(p or Path.home() / ".local/share/md-notes")
+    return Path(p) if p else platform.default_data_dir()
 
 
 def ensure_dir(p: Path) -> Path:
@@ -94,7 +87,7 @@ def clean_text(s: str, limit: int = 200_000) -> str:
 def write_json(path: Path, obj) -> None:
     ensure_dir(path.parent)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(obj, f, ensure_ascii=False, indent=1)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
@@ -105,19 +98,6 @@ def read_json(path: Path, default):
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return default
-
-
-def file_state(path: Path | str) -> str:
-    """只用 stat，不触发 iCloud 下载。返回 ok / missing / denied / cloud / notfile。"""
-    try:
-        st = os.stat(path)
-    except PermissionError:
-        return "denied"
-    except OSError:
-        return "missing"
-    if st.st_flags & SF_DATALESS:
-        return "cloud"
-    return "ok" if os.path.isfile(path) else "notfile"
 
 
 STATE_MSG = {
@@ -143,35 +123,10 @@ def read_bytes(path: Path) -> bytes:
         raise NoteError(f"读文件出错：{e.strerror or e}", 409, state="error")
 
 
-# 换文件：先写同一文件夹里的临时文件，再和原文件原子对调。对调后手里拿到的就是原来那份，
-# 如果有别的程序恰好在最后一刻写过，也能发现，不会悄悄盖掉。
-_libc = ctypes.CDLL(None, use_errno=True)
-
-
-def _swap(a: Path, b: Path) -> bool:
-    try:
-        return _libc.renamex_np(os.fsencode(a), os.fsencode(b), ctypes.c_uint(2)) == 0
-    except AttributeError:
-        return False
-
-
-def _copy_meta(src: Path, dst: Path) -> None:
-    """把标签、扩展属性和权限带过去（copyfile 的 METADATA）。"""
-    try:
-        _libc.copyfile(os.fsencode(src), os.fsencode(dst), None, ctypes.c_uint(7))
-        os.utime(dst)
-    except (AttributeError, OSError):
-        pass
-
-
-def _write_tmp(path: Path, data: bytes) -> Path:
-    tmp = path.with_name(f".{path.name[:80]}.{secrets.token_hex(4)}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    return tmp
+# 保留旧的对调入口，故障复现仍能在真实的对调前插入一次外部保存。
+_swap = getattr(platform.backend, "_swap", None)
+_write_tmp = getattr(platform.backend, "_write_tmp", None)
+_copy_meta = getattr(platform.backend, "_copy_meta", None)
 
 
 # ---------------------------------------------------------------- 把正文切成一段一段
@@ -187,12 +142,20 @@ FOLD_RE = re.compile(r"(?:例题|例\s*\d|例[：:]|解答|我的做法|Beispiel
 FRONT = "front"
 
 
+def _front_end(lines: list[str]) -> int:
+    """返回第一条结束线的下标，找不到返回 0。起止两行都算在最前面的 200 行里。"""
+    if re.fullmatch(r"---[ \t]*", lines[0]):
+        for i, line in enumerate(lines[1:200], 1):
+            if re.fullmatch(r"(---|\.\.\.)[ \t]*", line):
+                return i
+    return 0
+
+
 def split(text: str) -> list[dict]:
     """按标题切段。每个字符都属于某一段，拼回去和原文一字不差。"""
     parts, stack, used, seen, olds = [], [], {"": 1, FRONT: 1}, {"", FRONT}, {"", FRONT}      # 开头两段的名字先占住
     lines = text.split("\n")
-    pos, fence, front = 0, None, bool(re.match(r"---[ \t]*$", lines[0])) and any(
-        re.match(r"(---|\.\.\.)[ \t]*$", l) for l in lines[1:200])
+    pos, fence, front = 0, None, _front_end(lines)
     cur = {"key": FRONT if front else "", "level": 0, "id": None, "title": "", "start": 0, "line": 1}
 
     def close(end):
@@ -203,7 +166,7 @@ def split(text: str) -> list[dict]:
     for n, line in enumerate(lines):
         nxt = pos + len(line) + 1
         if front:
-            if n and re.match(r"(---|\.\.\.)[ \t]*$", line):
+            if n == front:
                 front = False
                 close(min(nxt, len(text)))
                 cur = {"key": "", "level": 0, "id": None, "title": "", "start": min(nxt, len(text)), "line": n + 2}
@@ -267,9 +230,26 @@ def subtree(parts: list[dict], i: int) -> int:
     return j
 
 
-def is_sheet(text: str) -> bool:
-    """开头的文件信息里写着 format: cheatsheet…"""
-    return bool(re.match(r"---[ \t]*\n(?:(?!---).*\n)*?format:[ \t]*cheatsheet", text[:2000]))
+def _formats(text: str) -> list[str]:
+    """与切段共用前导块边界。也允许直接检查带 BOM 或 CRLF 的原文。"""
+    if not text.startswith(("---", "\ufeff---")):
+        return []
+    lines = [line.removesuffix("\r") for line in text.split("\n", 200)[:200]]
+    lines[0] = lines[0].removeprefix("\ufeff")
+    values = []
+    for line in lines[1:_front_end(lines)]:
+        if FENCE.match(line):
+            break
+        if line.startswith("format:"):
+            values.append(line[7:].strip(" \t"))
+    return values
+
+
+def is_sheet(text: str, *, include_notes: bool = True) -> bool:
+    """默认保护包含课程笔记，旧版编号新增只认小抄。"""
+    return any(value.startswith("cheatsheet") or
+               (include_notes and re.fullmatch(r"course-notes?(?:-v[0-9]+)?", value))
+               for value in _formats(text))
 
 
 def is_item(p: dict) -> bool:
@@ -307,20 +287,6 @@ def label_of(raw: str) -> tuple[str | None, int]:
 
 # ---------------------------------------------------------------- 批注的位置
 
-def _common_suffix(a: str, b: str) -> int:
-    n = 0
-    while n < len(a) and n < len(b) and a[-1 - n] == b[-1 - n]:
-        n += 1
-    return n
-
-
-def _common_prefix(a: str, b: str) -> int:
-    n = 0
-    while n < len(a) and n < len(b) and a[n] == b[n]:
-        n += 1
-    return n
-
-
 def make_anchor(raw: str, start: int, end: int, view: str | None = None) -> dict:
     if not (0 <= start < end <= len(raw)):
         raise NoteError("选中的位置不对，请重新选一次")
@@ -328,55 +294,6 @@ def make_anchor(raw: str, start: int, end: int, view: str | None = None) -> dict
     if view and view != a["quote"]:
         a["view"] = view[:400]
     return a
-
-
-def find_all(s: str, q: str) -> list[int]:
-    out, i = [], s.find(q)
-    while i >= 0:
-        out.append(i)
-        i = s.find(q, i + 1)
-    return out
-
-
-def locate(raw: str, a: dict) -> tuple[str, int, int]:
-    """返回 (状态, 起, 止)。ok 准确；changed 原文已改；deleted / unsure / lost 找不准，由用户重新选。不做模糊匹配。"""
-    q, pre, suf = a["quote"], a.get("pre", ""), a.get("suf", "")
-    hits = find_all(raw, q) if q else []
-
-    def ctx(h):
-        l, r = _common_suffix(raw[:h], pre), _common_prefix(raw[h + len(q):], suf)
-        full = (l == len(pre)) and (r == len(suf))
-        return full, l + r
-    if hits:
-        scored = sorted(((*ctx(h), h) for h in hits), key=lambda x: (x[0], x[1]), reverse=True)
-        full, n, h = scored[0]
-        second = scored[1][1] if len(scored) > 1 else -99
-        fulls = [s for s in scored if s[0]]
-        if len(fulls) == 1:
-            return "ok", h, h + len(q)
-        if len(fulls) > 1:                              # 前后文完全一样的几处：只有位置也没动才算准
-            same = [s for s in fulls if s[2] == a.get("start")]
-            return ("ok", same[0][2], same[0][2] + len(q)) if same else ("unsure", -1, -1)
-        if n >= 8 and n - second >= 4:
-            return "ok", h, h + len(q)
-        if len(hits) == 1 and (len(q) >= 8 or n >= 4):
-            return "ok", h, h + len(q)
-    # 原来的字不在原处了：用前后文夹出中间那一段
-    for take in (CTX, 20, 12, 8):
-        l, r = pre[-take:], suf[:take]
-        if len(l) < min(take, 6) and len(r) < min(take, 6):
-            break
-        ls = find_all(raw, l) if l else [0]
-        if len(ls) != 1:
-            continue
-        s = ls[0] + len(l)
-        rs = [x for x in find_all(raw, r) if x >= s] if r else [len(raw)]
-        if len(rs) >= 1 and rs[0] - s <= max(200, 4 * len(q)):
-            mid = raw[s:rs[0]]
-            if hits and mid.strip() and q not in mid:
-                break
-            return ("changed", s, rs[0]) if mid.strip() else ("deleted", -1, -1)
-    return ("unsure" if hits else "lost"), -1, -1
 
 
 # ---------------------------------------------------------------- 一个 MD 文件
@@ -389,17 +306,11 @@ def known() -> dict:
     return read_json(data_dir() / "files.json", {})
 
 
-@contextlib.contextmanager
 def files_locked():
     """改 files.json（打开过哪些文件）时拿着这把锁：读出来、改、整份写回要连在一起做。
     不然两个进程同时 mdnote open，后写的那个会把先写的那一条盖掉。
     锁加在旁边的 files.lock 上：files.json 每次是整份换掉的，锁在它自己身上会跟着丢。拿着锁的时候不要再拿一次。"""
-    fd = os.open(ensure_dir(data_dir()) / "files.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
+    return platform.file_lock(ensure_dir(data_dir()) / "files.lock")
 
 
 def remember(d: "Doc") -> None:
@@ -408,22 +319,6 @@ def remember(d: "Doc") -> None:
         files = files if isinstance(files, dict) else {}
         files[d.id] = {"path": str(d.path), "opened": now(), "mode": (files.get(d.id) or {}).get("mode")}
         write_json(data_dir() / "files.json", files)
-
-
-def on_disk(p: Path) -> Path:
-    """磁盘上真正的写法。大小写打得不一样，也得是同一个文件、同一份批注。"""
-    try:
-        fd = os.open(p.parent, os.O_RDONLY)
-        try:
-            home = Path(os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0")[0]))
-        finally:
-            os.close(fd)
-        names = os.listdir(home)
-    except (OSError, AttributeError):
-        return p
-    fold = lambda s: unicodedata.normalize("NFC", s).casefold()
-    same = [n for n in names if n == p.name] or [n for n in names if fold(n) == fold(p.name)]
-    return home / (same[0] if len(same) == 1 else p.name)
 
 
 RECORDS = ("comment", "suggest", "add", "merged", "refused", "reply", "edit", "short", "del", "ask", "tag", "state", "anchor", "decide", "mode", "look", "lookoff")
@@ -468,8 +363,10 @@ def well_formed(e) -> bool:
 
 
 class Doc:
+    _read_bytes = staticmethod(read_bytes)
+
     def __init__(self, path: str | Path):
-        p = on_disk(Path(os.path.realpath(os.path.expanduser(str(path)))))
+        p = on_disk(path)
         if p.suffix.lower() not in (".md", ".markdown"):
             raise NoteError("只能打开 .md 文件")
         self.path, self.id = p, doc_id(p)
@@ -497,7 +394,7 @@ class Doc:
     def write(self, build) -> tuple[str, str]:
         """build(现在的正文) → 新正文。返回 (旧, 新)。别的程序在最后一刻写过就在它的基础上重来。"""
         with WLOCK:
-            if os.stat(self.path).st_flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE):
+            if platform.is_readonly_locked(self.path):
                 raise NoteError("这个文件在访达里上了锁，没有保存。在「显示简介」里取消锁定后再试", 409, code="fixed")
             for _ in range(4):
                 base = read_bytes(self.path)
@@ -514,24 +411,8 @@ class Doc:
                 if len(data) > MAX_MD:
                     raise NoteError("保存后会超过 20 MB，请先缩短正文", 413)
                 self.keep_version(base)
-                if self.path.stat().st_dev != self.home.stat().st_dev:
-                    raise NoteError("无法在同一磁盘保留原文件，请先用本机副本编辑", 409)
-                # 对调前先独立保存本次输出。外部稍后写回旧内容也能找回这些字。
-                # 包括对调遇到冲突而未成为正文的尝试，不能把它当作写入成功的凭据。
-                self._archive(data, self.home / "versions" / "writes")
-                tmp = self._put(data)
-                try:
-                    got = read_bytes(tmp)
-                except (NoteError, OSError):
-                    self._restore_exchange(tmp, data)
-                    raise
-                if got == base:
-                    self._retain(tmp, "正文已写入")
+                if platform.exchange_write(self, data, base):
                     return old, new
-                # 保留被换下的文件本身。其他程序可能还拿着它的文件描述符。
-                self._restore_exchange(tmp, data)
-                if not got:
-                    raise NoteError("别的程序正在重写正文，已放回原文件。请稍后核对再保存", 409)
             raise NoteError("正文一直在变化，已停止保存，请核对最新内容", 409)
 
     def _put(self, data: bytes) -> Path:
@@ -637,7 +518,7 @@ class Doc:
 
     def log_away(self) -> str | None:
         """批注文件是链接、又指到 MD 所在的文件夹外面去了：返回它指着哪里。指着同一个文件夹里的不算。"""
-        if not self.log.is_symlink():
+        if not platform.is_reparse_or_link(self.log):
             return None
         to = os.path.realpath(self.log)
         return None if os.path.dirname(to) == os.path.realpath(self.path.parent) else to
@@ -658,18 +539,7 @@ class Doc:
         if self.log.exists() and file_state(self.log) != "ok":
             raise NoteError("批注文件现在读不了，先不写入：" + STATE_MSG[file_state(self.log)], 409)
         data = b"".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace") + b"\n" for e in events)
-        fd = os.open(self.log, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            size = os.fstat(fd).st_size
-            if size and os.pread(fd, 1, size - 1) != b"\n":
-                data = b"\n" + data
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        platform.append_line_locked(self.log, self.home / "append.lock", data)
 
     def event(self, t: str, by: str, **kw) -> dict:
         e = {"id": kw.pop("id", None) or new_id(t[0]), "at": now(), "by": by, "t": t, **kw}
@@ -694,8 +564,10 @@ class Doc:
         if new and write:
             ensure_dir(self.home)
             with open(p, "ab+") as f:
-                if f.tell() and os.pread(f.fileno(), 1, f.tell() - 1) != b"\n":
-                    f.write(b"\n")
+                if f.tell():
+                    f.seek(-1, os.SEEK_END)
+                    if f.read(1) != b"\n":
+                        f.write(b"\n")
                 f.write(b"".join(json.dumps(e, ensure_ascii=False).encode("utf-8", "replace") + b"\n" for e in new))
         self._lost = [e for i, e in have.items() if i not in ids]
         return len(self._lost)
@@ -716,10 +588,7 @@ class Doc:
         if any(re.fullmatch(r"(?:[0-9]+[_ -])?(?:个人学习笔记|课程笔记|学习笔记)", part)
                for part in self.path.parent.parts):
             return True
-        def marked(t):
-            return is_sheet(t) or bool(re.match(
-                r"---[ \t]*\n(?:(?!---).*\n)*?format:[ \t]*course-notes?(?:-v[0-9]+)?[ \t]*\n", t[:2000]))
-        return marked(text) or self.accepted() is not None or (self.home / "had-baseline").is_file()   # 开头被删掉或文件被清空，也不会因此放行
+        return is_sheet(text) or self.accepted() is not None or (self.home / "had-baseline").is_file()   # 开头被删掉或文件被清空，也不会因此放行
 
     @property
     def acc_path(self) -> Path:
@@ -727,7 +596,7 @@ class Doc:
 
     def accepted(self) -> str | None:
         try:
-            return self.acc_path.read_bytes().decode("utf-8")
+            return self.acc_path.read_text(encoding="utf-8")  # 通用换行只在读入时归一，保留历史文件
         except FileNotFoundError:
             return None
         except (OSError, UnicodeDecodeError) as e:
@@ -736,7 +605,7 @@ class Doc:
     def accept_text(self, text: str) -> None:
         ensure_dir(self.home)
         tmp = self.acc_path.with_name(f"accepted.{os.getpid()}.{threading.get_ident()}.tmp")      # 两个程序可能同时写
-        tmp.write_text(text, encoding="utf-8")
+        tmp.write_bytes(text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8"))
         os.replace(tmp, self.acc_path)
         flag = self.home / "had-baseline"
         if not flag.exists():
@@ -763,6 +632,13 @@ def reconcile(acc: str, disk: str) -> tuple[list[dict], list[dict], list[str]]:
                 return B, [dict(key=b["key"],kind="changed",old=a["raw"],new=new,
                                 v=version,renamed=True)], []
     amap, bkeys = {p["key"]: p for p in A}, {p["key"] for p in B}
+    # 只改顺序也须等整份差异获认可。只比较共有段，避免插入一段就锁住所有后续内容。
+    if acc != disk and "cheatsheet-v2" in _formats(acc):
+        old_order = [p["key"] for p in A if p["key"] in bkeys]
+        shared = [p for p in B if p["key"] in amap]
+        for key, part in zip(old_order, shared):
+            if key != part["key"]:
+                part["locked"] = True
     show, pending, fresh, gone = [], [], [], [a for a in A if a["key"] not in bkeys]
     for p in B:
         a = amap.get(p["key"])

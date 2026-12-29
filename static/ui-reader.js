@@ -1,6 +1,11 @@
+import { toolsFor } from './ui-maintain.js';
+import { prepareCollect, renderCollect, revealCollected } from './ui-collect.js';
 import { disarm } from './ui-approval.js';
 import { renderDirectory } from './ui-practice.js';
 import { restrictPage, scopeFor } from './ui-blocks.js';
+import { references, linkRow, pinMethods, shortIssues, methods, referenceHints } from './ui-structure.js';
+import { syncSplit, unseat, leaveSplit, focusCard, markSplit } from './ui-split.js';
+import { closePeek, refreshPeek } from './ui-peek.js';
 import { maskedPage, compareAnswer } from './ui-mask.js';
 import { R, esc, LABELS, bar, stage, docEl, toc, WHO, S, slim, h, btn, fromCP, partOf, toast } from './ui-base.js';
 import { done, call, run, off } from './ui-session.js';
@@ -13,7 +18,8 @@ import { compose, edit, editor, addForm, placeForm } from './ui-editor.js';
 const nodes = new Map();                                    /* 段名 → {el, sig, …}，没变的段不重画 */
 const { isEx, lone, isItem, hidesAnswer } = R;              /* 哪一段是条目、例题、解答：和导出共用，写在 render.js。lone：题型下面「题目」里的一道，各自收起 */
 const { KINDS, isKind, CODE } = R;
-const isFold = (k, p) => S.folds[k] !== undefined ? S.folds[k] : S.doc.sheet && !!p && (hidesAnswer(p) || lone(p));
+const isFold = (k, p) => S.folds[k] !== undefined ? S.folds[k] :
+  S.doc.structure ? nodes.get(k)?.stored || S.readRoles.get(k)?.kind === 'answer' : S.doc.sheet && !!p && (hidesAnswer(p) || lone(p));
 
 /* 建议里没变的头尾不重复显示；不在公式、粗体中间切开 */
 function trim(a, b) {
@@ -81,38 +87,76 @@ function build(p) {
   el.append(inn); inn.append(bd, kids);
   return { el, hd, inn, bd, kids, sig: null };
 }
+/* 分开编号和标题，原有中文、公式和批注继续按原文偏移定位。 */
+function cardTitle(t, p, role) {
+  if (!role?.card) return;
+  const leaf = t.firstElementChild, id = role.kind ? role.id : p.id;
+  if (id && leaf?.hasAttribute('data-s') && leaf.childNodes.length === 1 &&
+      leaf.firstChild.nodeType === 3 && leaf.textContent.startsWith(id)) {
+    const start = Number(leaf.dataset.s), raw = leaf.textContent;
+    const prefix = id + (raw.slice(id.length).match(/^[\s·:：]*/)[0]);
+    const code = h('span.unit-id',{'data-s':start,'data-e':start+prefix.length},prefix);
+    if (role.badge && !role.kind) code.classList.add('original-id');
+    leaf.before(code);
+    leaf.dataset.s = start+prefix.length;
+    leaf.textContent = raw.slice(prefix.length);
+    if (!leaf.textContent) leaf.remove();
+  }
+}
 function fill(n, p) {
   const ed = S.drafts['p:' + p.key], ins = inserts(p), ask = S.doc.suggestions.filter(s => s.unit === p.key && s.state === 'open' && s.kind !== 'delete' && (labelIn(s) || labelRow(s)));
-  const sig = JSON.stringify([p.raw, p.label, p.locked, !!ed, ins, ask.map(s => s.id), S.doc.sheet, fresh(p)]);
+  const role = S.readRoles.get(p.key);
+  const view = S.doc.structure, object = view?.by_key[p.key];
+  const links = references(view, object);
+  const sig = JSON.stringify([p.raw, p.label, role, p.locked, !!ed, ins, ask.map(s => s.id), S.doc.sheet, fresh(p),
+    !!view, object?.valid, object?.range, object?.meta_range, object?.issue_ids, links]);
   if (n.sig === sig) return;
-  n.sig = sig; n.el.classList.toggle('locked', !!p.locked); n.el.classList.toggle('fo', !!S.doc.sheet && (lone(p) || hidesAnswer(p)));
-  const it = isItem(p) ? R.own(p) : '';
+  n.sig = sig; n.el.classList.toggle('locked', !!p.locked); n.el.classList.toggle('fo', !!S.doc.sheet && (lone(p) || hidesAnswer(p) || !!role?.local));
+  n.el.classList.toggle('unit-card', !!role?.card);
+  if (role?.kind) n.el.dataset.kind = role.kind;
+  else delete n.el.dataset.kind;
+  if (role?.local) n.el.classList.add('fo');
+  n.el.classList.toggle('unit-local', !!role?.local);
+  n.el.classList.toggle('unit-group', !!role?.divider);
+  const it = S.doc.sheet && isItem(p) ? R.own(p) : '';
   let r;
-  try { r = R.part(p.raw, { f: S.id, level: p.level, label: it, ins, refs: S.refs }); } catch (e) { r = { head: esc(p.title), body: `<p class="def">这一段排版出错，下面是原文：</p><pre>${esc(p.raw)}</pre>` }; console.error(e); }
-  const tools = h('span.tools.no', {}, btn('编辑', () => edit(p.key), 'bare e'), p.level ? btn('批注', () => compose({ unit: p.key }), 'bare') : null,
-    S.doc.sheet && (it && p.level === 3 || isKind(p) && p.title === '题目') ? btn('＋例题', () => addForm('example', p.key), 'bare e') : null, S.doc.sheet && (p.level === 2 && !S.doc.parts.some(isKind) || isKind(p) && p.title !== '题目') ? btn('＋条目', () => addForm('item', p.key), 'bare e') : null,
+  try { r = R.part(p.raw, { f: S.id, level: p.level, label: it, ins, refs: S.refs, object }); } catch (e) { r = { head: esc(p.title), body: `<p class="def">这一段排版出错，下面是原文：</p><pre>${esc(p.raw)}</pre>` }; console.error(e); }
+  const tools = h('span.tools.no', {}, !view && btn('编辑', () => edit(p.key), 'bare e'), p.level ? btn('批注', () => compose({ unit: p.key }), 'bare') : null,
+    S.doc.sheet && (it && p.level === 3 || role?.group === '题目') ? btn('＋例题', () => addForm('example', p.key), 'bare e') : null, S.doc.sheet && (p.level === 2 && !S.doc.parts.some(isKind) || role?.group && p.title !== '题目') ? btn('＋条目', () => addForm('item', p.key), 'bare e') : null,
     S.doc.sheet && p.level === 3 && !p.id && CODE.test(p.title) && S.doc.parts.some(isKind) ? btn('＋', e => menu(e.currentTarget, [...KINDS.filter(k => k !== '题目').map(k => item('加' + k, () => addForm('item@' + k, p.key))), item('加题目', () => addForm('example', p.key))]), 'bare e', { title: '往这个题型里加一条', 'aria-haspopup': 'menu' }) : null,
-    p.level ? btn('⋯', e => {
+    p.level && !view ? btn('⋯', e => {
       const {stamp} = S.doc;
       menu(e.currentTarget, [item('删除这一段', () => run('/api/delete', { unit: p.key, stamp },
         j => done('已删除', j.undo_id)), '连同它下面的小标题，可以撤销')]);
     }, 'bare e', { 'aria-label': '更多' }) : null);
+  if (view) tools.prepend(...toolsFor(p.key, object));
   if (p.level) {
     n.fold = h('button.fold.no', { type: 'button', 'aria-label': '收起或展开', onclick: () => setFold(p.key, !n.inn.hidden) });
     n.cnt = h('span.cnt.no', { onclick: () => { const c = [...cards.values()].find(c => c.unit === p.key && !c.hid); if (n.inn.hidden) setFold(p.key, false); else if (c) pick(c); } });
     const t = h('h' + p.level, { html: r.head });
+    cardTitle(t, p, role);
+    if (object?.issue_ids?.length) t.append(h('span.issue-id.no',{},shortIssues(object.issue_ids)));
     t.addEventListener('dblclick', () => 0);
-    n.hd.replaceChildren(...[n.fold, t, it && h('span', { html: R.chip(it, {}, undefined, true) }).firstChild, n.cnt, fresh(p) && h('span.new.no', { title: '点一下表示看过了', onclick: e => { seen(p); e.target.remove(); } }, fresh(p)), tools].filter(Boolean));
+    n.hd.replaceChildren(...[n.fold, role?.badge && h('span.unit-type.no',{},role.badge), t, it && h('span', { html: R.chip(it, {}, undefined, true) }).firstChild, n.cnt, fresh(p) && h('span.new.no', { title: '点一下表示看过了', onclick: e => { seen(p); e.target.remove(); } }, fresh(p)), tools].filter(Boolean));
   }
-  if (ed) n.bd.replaceChildren(editor(p, ed));
+  n.links?.remove();
+  n.links = null;
+  if (ed && !view) n.bd.replaceChildren(editor(p, ed));
   else if (p.key === 'front') n.bd.replaceChildren(h('details.front', {}, h('summary', {}, '文件信息'), h('pre', {}, p.raw.trim())));
   else {
     n.bd.innerHTML = r.body;
+    if (links.length) {
+      n.links = linkRow(links);
+      n.bd.after(n.links);
+    }
     if (!p.level && r.body.trim()) { tools.classList.add('top'); n.bd.append(tools); }
-    draws(n.bd);
+    media(n.bd);
   }
   for (const s of ask) { const b = chipOf(s, n); if (b) b.classList.add('ask'); }
-  n.bd.querySelectorAll('img').forEach(i => { i.addEventListener('load', later); i.addEventListener('error', () => { if (!i.dataset.p) return; i.replaceWith(h('span.ext', { 'data-s': i.dataset.s, 'data-e': i.dataset.e, 'data-a': '' }, `找不到图片：${i.dataset.p}`)); later(); }); });
+}
+export function media(bd) {
+  draws(bd);
+  bd.querySelectorAll('img').forEach(i => { i.addEventListener('load', later); i.addEventListener('error', () => { if (!i.dataset.p) return; i.replaceWith(h('span.ext', { 'data-s': i.dataset.s, 'data-e': i.dataset.e, 'data-a': '' }, `找不到图片：${i.dataset.p}`)); later(); }); });
 }
 function draws(root) {
   root.querySelectorAll('figure.tikz').forEach(async f => {
@@ -127,17 +171,25 @@ const fresh = p => { const m = p.id && S.doc.merged.find(m => m.unit === p.id &&
 function seen(p) { const s = seenSet(); S.doc.merged.filter(m => m.unit === p.id).forEach(m => s.add(m.id)); localStorage['seen:' + S.id] = JSON.stringify([...s]); }
 
 function draw() {
+  prepareCollect();
   if (S.masked) return maskedPage();
   document.body.classList.toggle('practice', !!S.doc.practice);
   const d = S.doc, focus = keepFocus();
   S.refs = R.refsOf(d.parts);
-  const now = d.sheet + d.parts.map(p => p.level + p.key).join('\n');
+  const at = R.nest(d.parts, d.sheet);
+  S.readRoles = R.cardRoles(d.parts, d.sheet, at, d.structure);
+  docEl.classList.toggle('reader-v2', !!d.structure);
+  const now = (d.structure ? 'v2' : d.sheet) + d.parts.map(p => p.level + p.key).join('\n');
+  if (now !== S.shape) {
+    unseat();
+    nodes.forEach(n => { if (n.pinned) pinMethods(n,false); });
+  }
   for (const p of d.parts) { if (!nodes.has(p.key)) nodes.set(p.key, build(p)); const n = nodes.get(p.key); n.el.className = n.el.className.replace(/\blv\d/, 'lv' + p.level); fill(n, p); }
   if (now !== S.shape) {                                     /* 段的顺序或层级变了：重新搭一遍，每段的内容沿用 */
     S.shape = now;
     const keys = new Set(d.parts.map(p => p.key));
     for (const k of [...nodes.keys()]) if (!keys.has(k)) { nodes.get(k).el.remove(); nodes.delete(k); }
-    const top = document.createDocumentFragment(), at = R.nest(d.parts, d.sheet);      /* 谁放在谁下面：和导出共用，写在 render.js */
+    const top = document.createDocumentFragment();      /* 谁放在谁下面：和导出共用，写在 render.js */
     nodes.forEach(n => { n.kids.textContent = ''; n.ex = null; });
     d.parts.forEach((p, i) => {
       const n = nodes.get(p.key), up = at[i].up < 0 ? null : nodes.get(d.parts[at[i].up].key);
@@ -154,10 +206,17 @@ function draw() {
     });
     docEl.replaceChildren(h('div' + (R.deep(d.parts, d.sheet) ? '.deep' : ''), {}, top));
   }
-  for (const f of Object.keys(S.drafts)) if (f.startsWith('add:')) placeForm(f);
+  if (d.structure || S.hasMethods) methods(nodes,{layout,compose,cardTitle,media});
+  S.hasMethods = !!d.structure;
+  if (!d.structure) for (const f of Object.keys(S.drafts)) if (f.startsWith('add:')) placeForm(f);
   compareAnswer();
   lookMarks();
-  folds(); marks(); outline(); syncCards(); head(); notices(); focus(); layout();
+  syncSplit();
+  folds(); marks(); outline(); syncCards(); head(); notices(); renderCollect(); focus();
+  referenceHints(nodes);
+  markSplit();
+  refreshPeek();
+  layout();
 }
 function keepFocus() {
   const a = document.activeElement;
@@ -167,9 +226,9 @@ function keepFocus() {
 }
 
 /* ---- 读到哪里：刷新、换文件、收起、按标签看，都停在原来那一段 ---- */
-const visible = n => n && n.hd.isConnected && !n.el.classList.contains('topic-up') && !n.el.closest('.off,.topic-out') && !n.el.parentElement.closest('[hidden]');
+const visible = n => n && n.hd.isConnected && !n.el.classList.contains('topic-up') && !n.el.closest('.off,.topic-out,.collect-out') && !n.el.parentElement.closest('[hidden]');
 function here(lim) {                                         /* 正在读的是哪一段（窗口上方三分之一处），它现在在什么高度 */
-  if (S.masked || !S.doc || scrollY < 40) return null;
+  if (S.split || S.masked || !S.doc || scrollY < 40) return null;
   let a = null;
   for (const p of S.doc.parts) { const n = p.level && nodes.get(p.key); if (!visible(n)) continue; const y = n.el.getBoundingClientRect().top; if (a && y > (lim ?? Math.max(bar.offsetHeight + 90, innerHeight * .35))) break; a = { k: p.key, y }; }
   return a || { px: scrollY };                               /* 一个标题都没有的文件 */
@@ -193,7 +252,7 @@ function stay() {                                           /* 图和字体晚�
   const d = n.el.getBoundingClientRect().top - s.y;
   if (Math.abs(d) > 2) { scrollBy(0, d); s.at = scrollY; if (S.hold) S.hold.y = scrollY; if (S.home) S.home.y = scrollY; if (S.fold) S.fold.y = scrollY; }
 }
-const saveAt = () => { if (S.id && S.doc && !S.masked) try { const a = here(); if (a) sessionStorage['at:' + S.id] = JSON.stringify(a); else delete sessionStorage['at:' + S.id]; } catch (e) { /* 记不住就算了 */ } };
+const saveAt = () => { if (S.id && S.doc && !S.masked) try { const a = S.split?.at || here(); if (a) sessionStorage['at:' + S.id] = JSON.stringify(a); else delete sessionStorage['at:' + S.id]; } catch (e) { /* 记不住就算了 */ } };
 function resume() {
   let a = null; try { a = JSON.parse(sessionStorage['at:' + S.id] || 'null'); } catch (e) { /* 没有 */ }
   const n = a && nodes.get(a.k);
@@ -208,23 +267,35 @@ function folds() {
   for (const p of S.doc.parts) {
     const n = nodes.get(p.key);
     if (n.fold) {
-      const c = isFold(p.key, p), empty = !n.bd.childNodes.length && !n.kids.childNodes.length;
+      const group = S.readRoles.get(p.key)?.divider || (!!p.key && p.key === S.study?.page);
+      const c = !group && isFold(p.key, p), empty = !n.bd.childNodes.length && !n.kids.childNodes.length;
+      n.fold.hidden = !!group;
+      if (n.pinned || n.el.dataset.kind === 'point') pinMethods(n, c && !S.split && n.el.dataset.kind === 'point');
+      const name = R.readingName(p,S.readRoles);
+      n.fold.setAttribute('aria-label',(c ? '展开' : '收起')+name);
       n.inn.hidden = c; n.fold.setAttribute('aria-expanded', String(!c)); n.fold.style.visibility = empty ? 'hidden' : '';
     }
     if (n.ex) { const c = S.folds[n.ex.key] !== false; n.ex.b.hidden = c; n.ex.t.setAttribute('aria-expanded', String(!c)); }
   }
-  restrictPage();
+  if (!S.split) restrictPage();
 }
 function setFold(k, v) {
   S.folds[k] = v;
+  const answer = S.doc.structure?.by_key[k]?.answer_key;
+  if (v && answer) S.folds[answer] = true;
   if (v) for (const x of S.doc.parts) if (hidesAnswer(x) && S.doc.sheet && (k === 'ex:' + (x.key.split(/e\d+\//)[0]) || x.key.startsWith(k + '/'))) delete S.folds[x.key];     /* 收起例题时，里面的解答也一起收起 */
-  if (!S.doc.sheet) try { localStorage['fold:' + S.id] = JSON.stringify(S.folds); } catch (e) { /* 存不了就算了 */ }
+  if (!S.doc.sheet && !S.doc.structure) try { localStorage['fold:' + S.id] = JSON.stringify(S.folds); } catch (e) { /* 存不了就算了 */ }
   folds(); layout();
 }
 function foldAll(v) {
   const a = S.fold && Math.abs(scrollY - S.fold.y) < 3 ? S.fold.a : here();
-  for (const p of S.doc.parts) if (p.level > (S.doc.sheet ? 2 : 1)) S.folds[p.key] = v;
-  nodes.forEach(n => { if (n.ex) S.folds[n.ex.key] = v; });
+  const block = S.study?.page;
+  for (const p of S.doc.parts) {
+    const n = nodes.get(p.key);
+    if (block && (p.key === block || n.el.matches('.topic-up,.topic-out'))) continue;
+    if (!S.readRoles.get(p.key)?.divider && (block ? p.level : p.level > (S.doc.sheet ? 2 : 1))) S.folds[p.key] = v;
+    if (n.ex) S.folds[n.ex.key] = v;
+  }
   folds(); layout(); back(a); S.fold = { a, y: scrollY };
 }
 function unfold(el) {
@@ -238,11 +309,14 @@ function unfold(el) {
 const settle = k => { S.stay = { k, y: nodes.get(k).el.getBoundingClientRect().top, at: scrollY, end: Date.now() + 4000 }; };
 function reveal(k, then) {
   if (S.masked) return;
+  revealCollected(k);
+  closePeek();
+  leaveSplit();
   scopeFor(k);
   const n = nodes.get(k);
   if (!n) return;
   if (n.el.closest('.off,.topic-out')) filter('');
-  unfold(n.hd.isConnected ? n.hd : n.bd); if (n.inn.hidden && lone(partOf(k))) setFold(k, false); layout();
+  unfold(n.hd.isConnected ? n.hd : n.bd); if (n.inn.hidden && (n.stored || lone(partOf(k)))) setFold(k, false); layout();
   n.el.scrollIntoView({ block: 'center' }); if (n.el.offsetHeight > innerHeight * .7) scrollTo({ top: n.el.getBoundingClientRect().top + scrollY - bar.offsetHeight - 14 });
   S.hold = { k, y: scrollY }; S.at = null; spot(); settle(k);
   n.el.classList.remove('flash'); void n.el.offsetWidth; n.el.classList.add('flash');
@@ -250,11 +324,14 @@ function reveal(k, then) {
 }
 function goto(id) {
   disarm();
+  revealCollected(cards.get(id)?.unit, id);
   const c = cards.get(id);
   if (!c) return;
+  if (focusCard(c)) return;
+  leaveSplit();
   if (c.unit != null) scopeFor(c.unit);
   const u = c.unit != null && nodes.get(c.unit);
-  if (u) { if (u.el.closest('.off')) filter(''); unfold(u.bd); }
+  if (u) { if (u.el.closest('.off')) filter(''); u.focusedHost = null; unfold(u.bd); }
   pick(c);
   const y = c.box ? c.box.top + stage.getBoundingClientRect().top : c.el.getBoundingClientRect().top;
   if (y < 90 || y > innerHeight - 160) { S.go = { id, end: Date.now() + 1800 }; scrollBy({ top: y - innerHeight * .35, behavior: 'smooth' }); }
@@ -264,19 +341,19 @@ function goto(id) {
 /* ---------------------------------------------------------------- 左边的目录 */
 const rows = () => R.toc(S.doc.parts, S.doc.sheet);          /* 目录里列哪些标题：两层一直在，第三层只列现在这一节的。规则和导出共用，写在 render.js */
 function outline() {
-  if (S.doc.practice || S.study?.page) { S.tocSig = ''; renderDirectory(); S.at = null; spot(); return; }
+  if (S.doc.practice || S.study?.page || S.doc.structure) { S.tocSig = ''; renderDirectory(); S.at = null; spot(); return; }
   toc.classList.remove('study-toc');
-  const rs = S.doc.parts.length > 1 ? rows() : [], sig = S.id + JSON.stringify(rs.map(r => [r.p.key, r.p.title, r.d]));
+  const rs = S.doc.parts.length > 1 ? rows() : [], sig = S.id + JSON.stringify(rs.map(r => [r.p.key, r.p.title, r.d, S.readRoles.get(r.p.key)?.badge]));
   toc.dataset.n = rs.length;
   if (rs.length < 2) { toc.hidden = true; toc.textContent = ''; S.tocSig = ''; return; }
   if (S.tocSig === '') showToc(!slim.matches && localStorage.toc !== '0', true);
   if (sig !== S.tocSig) {
     S.tocSig = sig; let up = '';
     toc.replaceChildren(...rs.map(r => {
-      const nm = R.tocName(r.p);
+      const nm = R.tocName(r.p), badge = S.readRoles.get(r.p.key)?.badge;
       if (r.d < 2) up = r.d ? r.p.key : '';
-      const row = btn('', () => { jump(r.p.key); if (slim.matches) showToc(false, true); }, `t${r.d}` + (r.name ? ' tn' : ''), { 'data-go': r.p.key, 'data-u': r.d > 1 ? up : '', title: r.p.title });
-      row.append(...[nm.code && h('b', {}, nm.code), h('span', { html: lineMd(nm.text) })].filter(Boolean));
+      const row = btn('', () => { jump(r.p.key); if (slim.matches) showToc(false, true); }, `t${r.d}` + (r.name ? ' tn' : ''), { 'data-go': r.p.key, 'data-u': r.d > 1 ? up : '', title: R.readingName(r.p,S.readRoles) });
+      row.append(...[nm.code && h('b', {}, nm.code), h('span', { html: lineMd(badge && !lone(r.p) ? R.readingName(r.p,S.readRoles) : nm.text) })].filter(Boolean));
       return row;
     }));
   }
@@ -285,14 +362,15 @@ function outline() {
 }
 function showToc(on, quiet) {
   toc.hidden = !on || +toc.dataset.n < 2 || !S.doc; document.body.classList.toggle('toc', !toc.hidden);
-  if (!quiet && !slim.matches) try { localStorage.toc = on ? '1' : '0'; } catch (e) { /* 记不住就算了 */ }
+  if (!quiet && !S.split && !slim.matches) try { localStorage.toc = on ? '1' : '0'; } catch (e) { /* 记不住就算了 */ }
   const b = bar.querySelector('.tocb'); if (b) b.setAttribute('aria-expanded', String(!toc.hidden));
+  if (on && S.split) markSplit(true);
   if (S.doc && !quiet) { layout(); S.at = null; spot(); }
 }
 function spot() {                                           /* 现在看到哪一节 */
-  if (toc.hidden || !S.doc || S.masked) return;
+  if (S.split || toc.hidden || !S.doc || S.masked) return;
   let k = S.hold && Math.abs(scrollY - S.hold.y) < 3 ? S.hold.k : null;
-  if (!k) { S.hold = null; for (const p of S.doc.parts) { const n = p.level && nodes.get(p.key); if (!n || n.el.classList.contains('topic-up') || n.el.closest('.off,.topic-out') || n.el.parentElement.closest('[hidden]')) continue; if (n.hd.getBoundingClientRect().top > bar.offsetHeight + 82) break; k = p.key; } }
+  if (!k) { S.hold = null; for (const p of S.doc.parts) { const n = p.level && nodes.get(p.key); if (!n || n.el.classList.contains('topic-up') || n.el.closest('.off,.topic-out,.collect-out') || n.el.parentElement.closest('[hidden]')) continue; if (n.hd.getBoundingClientRect().top > bar.offsetHeight + 82) break; k = p.key; } }
   const all = [...toc.querySelectorAll('button[data-go]')]; if (!all.length) return; let b = all.find(b => b.dataset.go === k);
   if (!b && k) { const i = S.doc.parts.findIndex(p => p.key === k); for (let j = i; j >= 0 && !b; j--) b = all.find(b => b.dataset.go === S.doc.parts[j].key); }
   b = b || all[0];
@@ -305,9 +383,13 @@ function spot() {                                           /* 现在看到哪�
 }
 function jump(k) {                                          /* 跳过去，标题停在最上面 */
   if (S.masked) return;
+  if (k !== S.study?.page) revealCollected(k);
+  closePeek();
+  leaveSplit();
   scopeFor(k);
   const n = nodes.get(k);
   if (!n) return;
+  n.focusedHost = null;
   if (n.el.closest('.off,.topic-out')) filter('');
   if (n.hd.isConnected) unfold(n.hd);
   if (n.inn.hidden) setFold(k, false); else layout();
@@ -330,13 +412,17 @@ function filter(l) {
   if (l) {                                                 /* 按现在的标签定一次；之后改了标签的先变灰，不马上消失。留下什么的规则在 render.js 的 keep，和导出共用 */
     setShown(l);
   }
+  if (S.study?.page && !S.masked) restrictPage();
   marks(); updateHead(); layout(); if (a) back(a); else if (still) scrollTo(0, 0);
   S.home = l ? { a, y: scrollY } : null; S.at = null; spot();
   const hid = S.doc.comments.filter(c => c.status !== 'resolved' && !c.mark && c.pos.unit != null && nodes.get(c.pos.unit).el.closest('.off')).length;
   if (l && hid) toast(`另外有 ${hid} 条批注在没显示的条目里`);
 }
 function marks() {
-  if (S.shown && S.added && S.added.size) setShown(S.filter, S.added);      /* 按标签看的时候新来的条目：对得上就一起显示，不然按钮上的数多了，页面上却看不到 */
+  if (S.shown && S.added?.size) {
+    setShown(S.filter, S.added);      /* 新来的条目对得上就一起显示，页底的可达块也跟着变。 */
+    if (S.study?.page && !S.masked) restrictPage();
+  }
   S.added = null;
   const f = S.shown, l = S.filter, off = f ? R.keep(S.doc.parts, l, null, f.items).off : null;
   for (const p of S.doc.parts) {
@@ -373,13 +459,18 @@ function tocCounts() {                                       /* 目录里每个�
     const p = partOf(b.dataset.go), n = by.get(b.dataset.go);
     if (!p) continue;
     if (n && n[LABELS[1]]) b.dataset.n = n[LABELS[1]]; else delete b.dataset.n;
-    b.title = p.title + (n ? '\n' + sayCounts(n) : '');
+    b.title = R.readingName(p,S.readRoles) + (n ? '\n' + sayCounts(n) : '');
   }
 }
 
 export { nodes, lone, isItem, hidesAnswer, isKind, lineMd, sugParts, labelIn, labelRow, chipOf, draws, draw, keepFocus, here, back, stay, saveAt, resume, folds, setFold, foldAll, reveal, goto, showToc, spot, jump, filter, labelMenu, countOn };
 
 export function initReader({on, resize}) {
+  for (const t of ['pointerdown','focusin']) on(docEl,t,e=>{
+    const el = e.target.closest('.method-store');
+    const n = el && nodes.get(el.dataset.k);
+    if (n?.focusedHost) { n.focusedHost = null; later(); }
+  });
   for (const t of ['wheel', 'keydown', 'mousedown', 'touchstart']) on(window, t, () => { S.stay = S.go = null; }, { passive: true, capture: true });
   S.shape = '';
   history.scrollRestoration = 'manual';

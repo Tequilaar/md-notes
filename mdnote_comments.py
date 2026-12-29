@@ -201,6 +201,9 @@ def suggest_label(d: Doc, by: str, unit: str, value: str, why: str, row: str | N
     if value not in LABELS:
         raise NoteError("标签只有必抄、待定、可删")
     st = load(d)
+    if "cheatsheet-v2" in core._formats(st["text"]) or (
+            st["strict"] and "cheatsheet-v2" in core._formats(d.accepted() or "")):
+        raise NoteError("新版复习稿不用旧式标签，不能用 label 提议标签。", 422)
     p = st["parts"][_need(st["parts"], unit)]
     raw = p["raw"]
     if p["id"] and not core.is_item(p):

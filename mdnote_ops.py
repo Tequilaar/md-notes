@@ -3,8 +3,13 @@ from __future__ import annotations
 
 import re
 import mdnote_core as core
+import mdnote_guard as guard
 import mdnote_proposals as proposals
 import mdnote_practice as practice
+import mdnote_collect as collect
+import mdnote_retest as retest
+import mdnote_structure as structure
+from mdnote_round_sheet import check_round_sheet, check_round_document, check_default as check
 from mdnote_proposals import add, begin, accept_external, accept_current, decide_add
 from mdnote_document import maintain
 from mdnote_core import (Doc, LABELS, NoteError, WLOCK, clean_text, index, label_of, split, subtree)
@@ -27,17 +32,13 @@ from mdnote_storage import (
     _places, _rekey, _same, _unlike, alike, forget, moved, orphans, rev, save_drafts, save_image, sniff,
     unlinked)
 from mdnote_document import (
-    _try, check, load as _read_state, relink, start_here)
+    _try, load, relink, start_here)
 from mdnote_comments import (
     _again, _known, _need, _tree, _unlocked, comment, look, reanchor, reply, resolve, simple, suggest,
     suggest_delete, suggest_label, tag, unlook, unremove)
 
 
 KEEP = True          # 「认可的版本」只由网页服务更新；命令行只读，设成 False，免得两边同时写
-
-
-def load(d: Doc):
-    return _read_state(d)
 
 
 def open_document(d: Doc):
@@ -58,6 +59,69 @@ def view(d: Doc):
         raise NoteError("文件还在变化，请稍后刷新", 409)
 
 
+def _reading(st):
+    """只为页面投影展示段。未认可的磁盘版本仅用于判断格式切换。"""
+    parts = st["parts"]
+    locked = {p["key"] for p in parts if p.get("locked")}
+    review = bool(locked or st["pending"])
+    text = core.joined(parts)
+    if "format" not in text.lower() and not review:
+        return None
+    src = split(text) if review else parts
+    book = structure.parse(text, src)
+    mismatch = [(p["key"], p["raw"]) for p in src] != [(p["key"], p["raw"]) for p in parts]
+    # 早期小抄只有无版本号的声明。仅在原有标签布局明确、文件头未切换时沿用旧页面。
+    # 这条兼容规则不让旧稿通过新版检查，也不接收未知版本、混合声明或四级知识点。
+    if book["schema"] == "plain" and not book["valid"] and not mismatch and parts and \
+            parts[0]["key"] == core.FRONT and core.FRONT not in locked:
+        fields = re.findall(r"(?im)^[ \t]*format\b.*$", parts[0]["raw"])
+        if fields == ["format: cheatsheet"] and sheet(parts) and any(
+                p["level"] in (3, 5) and core.is_item(p) and label_of(p["raw"])[0] for p in parts):
+            return None
+    if book["valid"] and book["schema"] != "v2":
+        if not review or practice.projection(split(st["text"])) is None:
+            return None
+        mismatch = True
+    result = dict(schema=book["schema"], valid=book["valid"], snapshot=book["snapshot"], by_key={}, by_id={}, ref_by={},
+                  combined_key=None, appendix_key=None, duplicates=[], diagnostics=book["diagnostics"])
+    if mismatch or core.FRONT in locked:
+        result.update(schema="v2" if book["schema"] == "v2" else "plain",
+                      valid=False, diagnostics=structure.blocked_view(text))
+        return result
+    objects = book["by_key"]
+    result["duplicates"] = sorted(book["duplicates"])
+    # 题干与两个可选子段共用核对状态。外部新增不能给原本的断链提供凭据。
+    blocked = {x["id"] for k, x in objects.items() if not x["valid"] or k in locked
+               or x.get("answer_key") in locked or x.get("attempt_key") in locked}
+    for x in objects.values():
+        if x["parent_id"] in blocked:
+            blocked.add(x["id"])
+    for k, x in objects.items():
+        uid, kind = x["id"], x["kind"]
+        row = {name: v for name, v in x.items() if name not in ("title", "key", "hash", "level", "line")}
+        result["by_key"][k] = row
+        if uid not in blocked and uid in book["by_id"]:
+            if kind in ("combined", "appendix"):
+                result[kind + "_key"] = k
+            elif kind in ("module", "block", "point", "single", "synthesis", "method", "entry"):
+                result["by_id"][uid] = k
+        if "mask_candidate" in row:
+            related = [uid, row["primary_point"], *row["related_points"], *row["method_refs"]]
+            row["mask_candidate"] = x["mask_candidate"] and blocked.isdisjoint(related)
+        if uid in blocked:
+            row["valid"] = False
+        if kind == "answer":
+            # 归属在题目上，实际尾行在解答里。只把该段内的范围交给渲染器。
+            parent = book["by_id"].get(x["parent_id"])
+            if parent and parent["answer_key"] == k:
+                row["meta_range"] = parent["meta_range"]
+    for uid, edges in book["ref_by"].items():
+        for edge in edges:
+            if uid not in blocked and edge["from_id"] not in blocked:
+                result["ref_by"].setdefault(uid, []).append(dict(from_id=edge["from_id"], kind=edge["kind"]))
+    return result
+
+
 def _snapshot(d: Doc) -> dict:
     with WLOCK:
         st = load(d)
@@ -68,6 +132,8 @@ def _snapshot(d: Doc) -> dict:
             st["problems"].append(str(err) + "。二轮统计已暂停，仍可查看正文和批注。")
             report = None
         pages = None if report else practice.sections(st["parts"])
+        reading = _reading(st)
+        legacy = reading is None and sheet(st["parts"])
         und = (UNDO.get(d.id) or [None])[-1]
         if und and carry(und["new"], und["old"], st["text"]) is None:
             und = None
@@ -75,8 +141,9 @@ def _snapshot(d: Doc) -> dict:
         return {
             **review, "practice": report, "pages": pages, "id": d.id, "path": str(d.path), "name": d.path.stem, "dir": str(d.path.parent), "log": d.log.name, "rev": rev(d),
             "strict": st["strict"], "danger": st["danger"], "problems": st["problems"], "notes": st["notes"],
-            "sheet": sheet(st["parts"]),
-            "counts": label_counts(st["parts"]) if sheet(st["parts"]) else None,      # 每个标签有几条、几行：只在这里数，页面不自己数
+            "sheet": legacy, "structure": reading,
+            "collect": collect.project(st, reading),
+            "counts": label_counts(st["parts"]) if legacy else None,      # 每个标签有几条、几行：只在这里数，页面不自己数
             "parts": [{k: p.get(k) for k in ("key", "id", "level", "title", "raw", "hash", "line", "locked")} | {"label": label_of(p["raw"])[0]}
                       for p in st["parts"]],
             "pending": st["pending"], "comments": st["comments"],
@@ -89,7 +156,8 @@ def _snapshot(d: Doc) -> dict:
         }
 
 
-def change(d: Doc, st: dict, label: str, find, make, exact: bool = False, undo_event: str | None = None) -> tuple[list, list]:
+def change(d: Doc, st: dict, label: str, find, make, exact: bool = False, undo_event: str | None = None,
+           *, isolate: bool = False) -> tuple[list, list]:
     """所有改正文的动作都走这里。find(parts) → (i, j)；make(旧文字) → 新文字。返回改动前后的那几段。"""
     _linked(st)
     if any(n["kind"] == "lost" for n in st["notes"]):
@@ -145,11 +213,12 @@ def change(d: Doc, st: dict, label: str, find, make, exact: bool = False, undo_e
             d.accept_text(glue(keep[:k] + box["new"] + keep[k:]))
     practice.follow_titles(d, st, box["old"], box["new"])
     was = {x["id"]: x for x in st["comments"] + st["hidden"] + st["suggestions"] + st["looks"]}
-    went = follow(d, st, box["old"], box["new"], box["moved"], {p["key"] for p in split(new_text)})
+    went = follow(d, st, box["old"], box["new"], box["moved"], {p["key"] for p in split(new_text)},
+                  isolate=isolate)
     more = lambda x: {k: x[k] for k in ("row", "title", "lost") if x.get(k)} | ({"title": ""} if x.get("title") == "" else {})      # 「查过」的记录撤销时还要放回去的：行的名字、标题、对不上的记号
     remember(d, old_text, new_text, label, acc_old, undo_event,
              [{"to": i, "unit": was[i]["unit"], "anchor": was[i].get("anchor"), "was": was[i].get("was"), **more(was[i])} for i in went],
-             {l["id"] for l in st["looks"] if l["unit"] in {p["key"] for p in box["old"]}} - set(went))
+             {l["id"] for l in st["looks"] if l["unit"] in {p["key"] for p in box["old"]}} - set(went), isolate=isolate)
     return box["old"], box["new"]
 
 
@@ -159,17 +228,18 @@ def save(d: Doc, key: str, base: str, text: str) -> None:
         st = load(d)
         p = _unlocked(st, key)
         text = clean_text(text, core.MAX_MD).strip("\n")
-        if not text.strip():
-            raise NoteError("内容是空的。要删掉这一段，请用「删除」")
-        if p["level"] and not core.HEAD.match(text.split("\n")[0]):
-            raise NoteError("第一行要保留标题（以 # 开头）")
 
         def make(old, parts, i, j):
             if parts[i]["hash"] != base:
                 raise NoteError("这一段刚刚被别处改过，没有保存。你的文字还在", 409, code="conflict", current=parts[i]["raw"])
-            return text + (re.search(r"\n*\Z", old)[0] or "\n")
-        if p["id"] and split(text)[0]["id"] != p["id"]:
-            raise NoteError(f"标题里的编号 {p['id']} 要保留，批注靠它找位置")
+            mid = guard.edit(d, st, parts, i, text + (re.search(r"\n*\Z", old)[0] or "\n"))
+            if not text.strip():
+                raise NoteError("内容是空的。要删掉这一段，请用「删除」")
+            if p["level"] and not core.HEAD.match(text.split("\n")[0]):
+                raise NoteError("第一行要保留标题（以 # 开头）")
+            if p["id"] and split(text)[0]["id"] != p["id"]:
+                raise NoteError(f"标题里的编号 {p['id']} 要保留，批注靠它找位置")
+            return mid
         text = _bars(text, p["raw"])
         change(d, st, "编辑", lambda ps: ((k := _need(ps, key)), k + 1), make)
 
@@ -198,15 +268,18 @@ def decide(d: Doc, sid: str, ok: bool, why: str = "", confirm: bool = False, *, 
         if s["kind"] == "delete":
             _delete(d, st, s["unit"], sid)
         else:
+            def replace(old, parts, i, j):
+                return guard.edit(d, st, parts, i, apply_old_new(old, s["old"], s["new"]))
             a, b = change(d, st, "接受建议", lambda ps: ((k := _need(ps, s["unit"])), k + 1),
-                          lambda old, *_: apply_old_new(old, s["old"], s["new"]), exact=True, undo_event=sid)
+                          replace, exact=True, undo_event=sid)
             step = [a[0]["hash"], b[0]["hash"]]
         d.event("decide", "user", to=sid, ok=True, **({"step": step} if step else {}))
 
 
 def _delete(d: Doc, st: dict, key: str, sid: str | None = None) -> None:
     _tree(st, key)
-    change(d, st, "删除", lambda ps: ((k := _need(ps, key)), subtree(ps, k)), lambda *_: "", undo_event=sid)
+    change(d, st, "删除", lambda ps: ((k := _need(ps, key)), subtree(ps, k)),
+           lambda old, ps, i, j: guard.remove(d, st, ps, i, j), undo_event=sid)
 
 
 def delete(d: Doc, key: str, seen=None) -> None:
@@ -252,7 +325,7 @@ def undo(d: Doc, uid: str = "") -> None:
         s.remove(u)
         d.append(*({"id": core.new_id("n"), "at": core.now(), "by": "tool", "t": "anchor", "back": True, **b} for b in u["back"]))
         a, b = split(now), split(then)                         # 那次改动以后才写的批注：只看真正变了的几段
-        same = lambda x, y: x["level"] == y["level"] and x["hash"] == y["hash"]
+        same = lambda x, y: x["level"] == y["level"] and x["hash"] == y["hash"] and (not u.get("isolate") or x["key"] == y["key"])
         i = 0
         while i < min(len(a), len(b)) and same(a[i], b[i]):
             i += 1
@@ -260,10 +333,11 @@ def undo(d: Doc, uid: str = "") -> None:
         while j < min(len(a), len(b)) - i and same(a[-1 - j], b[-1 - j]):
             j += 1
         x, y = a[i:len(a) - j], b[i:len(b) - j]
-        moved = {p["key"]: q["key"] for p, q in zip(x, y) if p["key"] != q["key"]} if len(x) == len(y) else {}
+        moved = {p["key"]: q["key"] for p, q in zip(x, y) if p["key"] != q["key"]} if not u.get("isolate") and len(x) == len(y) else {}
         moved |= {p["key"]: q["key"] for p, q in [*zip(a[:i], b[:i]), *zip(a[len(a) - j:], b[len(b) - j:])] if p["key"] != q["key"]}      # 同名的几段，编号会跟着变
         practice.follow_titles(d, st, x, y)
-        follow(d, st, x, y, moved, {p["key"] for p in b}, {e["to"] for e in u["back"]} | u["still"])
+        follow(d, st, x, y, moved, {p["key"] for p in b}, {e["to"] for e in u["back"]} | u["still"],
+               isolate=u.get("isolate", False))
 
 
 # ---------------------------------------------------------------- 外部改动、标签、新条目

@@ -57,7 +57,7 @@ button.refuse, .card button.refuse, #rv button.refuse { color:#b82828; backgroun
 #toc .study-go:disabled { opacity:1; }
 #toc .group .study-go { font-weight:600; color:var(--text2); font-size:12px; }
 #toc .study-go b { flex:0 0 auto; font-size:11px; }
-#toc .study-go span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#toc .study-go > span { display:block; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #toc .study-go .katex span { display:inline-block; overflow:visible; }
 #toc .group button[data-n]::after { margin-left:auto; color:var(--text2); content:attr(data-n); font-size:11px; }
 #toc button.score { position:relative; isolation:isolate; display:grid; align-items:center; justify-items:end; width:60px;
@@ -96,6 +96,10 @@ button.refuse, .card button.refuse, #rv button.refuse { color:#b82828; backgroun
 .practice .hd .lk:not(:hover):not(:focus-visible) { opacity:.55; }
 /* 遮挡模式没有答案节点，不在后台填入菜单、卡片或图像。 */
 .blind #stage { grid-template-columns:minmax(0,760px); }
+@media screen and (min-width:961px) {
+  .blind #stage:has(> #doc.reader-v2)::before { width:calc(100% - 40px); }
+}
+#doc.reader-v2 .tex:not(.disp) { display:inline-block; max-width:100%; vertical-align:baseline; }
 .blind #side,.blind #wires,.blind #bands { display:none; }
 .blind-page { margin:0 auto; padding:5px 0 20px; }
 .blind-meta,.blind-nav { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
@@ -127,7 +131,12 @@ button.refuse, .card button.refuse, #rv button.refuse { color:#b82828; backgroun
 #toc button.block-link[aria-current=page] { background:var(--fresh); color:var(--accent); }
 #toc button.block-link[aria-current=page] b { color:inherit; }
 /* 全文为最后一段居中留的空白会把翻页按钮推到半屏高。 */
-@media screen { #stage:has(#doc > .block-nav) { margin-bottom:28px; } }
+@media screen {
+  #stage:has(#doc > .block-nav) { margin-bottom:28px; }
+  /* 只有底部有提示时才给它留位置，翻页按钮仍能滚到提示上方。 */
+  body:has(#toast:not(:empty)) #stage:has(#doc > .block-nav) { margin-bottom:86px; }
+  body:has(#toast:not(:empty)) .block-nav button { scroll-margin-bottom:86px; }
+}
 @media screen and (max-width:960px) {
   #stage:has(#doc > .block-nav):has(#side .card.on:not([inert])) { margin-bottom:calc(var(--card-height,45vh) + 22px); }
 }
@@ -149,3 +158,141 @@ button.refuse, .card button.refuse, #rv button.refuse { color:#b82828; backgroun
 .ask-again button { margin:4px; }
 .previous-answers { font-size:13px; padding:10px 0; color:var(--text2); }
 .previous-answers summary { cursor:pointer; padding-bottom:6px; }
+
+/* 不盖住纸张下层的批注、标记与查找色带。分类和卡片各自占一行。 */
+@media screen {
+  #doc .unit-group > .hd {
+    align-items:center; gap:9px; margin:24px 0 8px; border:0; padding:0;
+  }
+  #doc .unit-group > .hd::after {
+    content:""; flex:1; height:1px; background:var(--line); order:1;
+  }
+  #doc .unit-group > .hd > :is(h3,h4,h5) { color:var(--text2); font-size:13px; letter-spacing:.04em; }
+  .unit-group > .hd > :is(.lk,.tools) { order:2; margin-left:0; }
+  .unit-card {
+    position:relative; margin:10px -14px 13px; border:1px solid var(--unit-edge);
+    border-radius:12px; padding:0 16px; --unit-edge:rgba(38,53,75,.16);
+  }
+  .unit-card:has(> .hd > .fold:focus-visible) { border-color:var(--accent); }
+  #doc .unit-card > .hd {
+    align-items:baseline; margin:0; gap:8px; padding:12px 0; border:0; min-height:48px;
+  }
+  #doc .unit-card > .hd > :is(h2,h3,h4,h5,h6) { font-size:16px; color:var(--text); min-width:0; }
+  .unit-card > .hd .fold, .unit-local > .hd .fold {
+    position:static; flex:none; width:17px; height:22px; align-self:flex-start;
+    color:var(--text2); opacity:1;
+  }
+  .unit-id,.unit-type { color:var(--accent); font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; margin-right:6px; white-space:nowrap; }
+  .unit-type { color:var(--text2); flex:none; margin-right:1px; }
+  .unit-card > .in { display:flow-root; padding-bottom:3px; }
+  .unit-card > .in > .bd:empty { display:none; }
+  #doc .unit-local > .hd { margin:5px 0 8px; padding-top:9px; border-top:1px solid var(--line); }
+  #doc .unit-local > .hd > h6 { color:var(--text2); font-size:14px; }
+  .unit-card .kids > .pt:not(.unit-local) > .hd { margin-left:24px; }
+  .unit-card .kids .fo > .hd .fold { opacity:1; color:var(--text2); }
+  @media (prefers-color-scheme:dark) { .unit-card { --unit-edge:rgba(223,232,248,.21); } }
+  @media (max-width:680px) {
+    #doc .unit-card { margin-inline:-10px; padding-inline:11px; }
+    #doc .unit-card > .hd { flex-wrap:wrap; gap:5px 6px; }
+    #doc .unit-card > .hd > :is(h2,h3,h4,h5,h6) { flex:1 1 118px; font-size:15px; }
+    .unit-card .tools { margin-left:auto; }
+  }
+}
+body:not(.editing) .unit-id.original-id { display:none; }
+.unit-type { user-select:none; }
+
+/* 新版阅读。同一张纸上，知识点用外框，题目和方法只分行，不盖住原文高亮。 */
+@media screen {
+  body:has(#doc.reader-v2) #tray .main { display:none; }
+  #doc.reader-v2 { --ink:#1d599f; --method:#217363; }
+  #doc.reader-v2 .unit-card { margin-block:16px; padding-inline:20px; }
+  #doc.reader-v2 .unit-card > .hd { padding:15px 0 11px; gap:7px; }
+  #doc.reader-v2 .unit-card > .hd > :is(h3,h4,h5) { line-height:1.55; }
+  #doc.reader-v2 .unit-type { color:var(--ink); font-size:12px; font-weight:550; padding:2px 6px;
+    background:var(--fresh); border-radius:5px; line-height:1.55; }
+  #doc.reader-v2 .unit-id { color:var(--text2); }
+  #doc.reader-v2 .unit-card .unit-card { margin:0; padding:0; border:0; border-top:1px solid var(--unit-edge); border-radius:0; }
+  #doc.reader-v2 .unit-card .unit-card > .hd { margin:0; padding:11px 0 7px; }
+  #doc.reader-v2 .unit-card .unit-card > .hd h5 { font-size:15px; }
+  #doc.reader-v2 [data-kind=method] > .hd .unit-type { color:var(--method); background:rgba(41,151,121,.10); }
+  #doc.reader-v2 .unit-card .unit-card > .in { padding-left:25px; padding-bottom:7px; }
+  #doc.reader-v2 .unit-local > .hd { margin:0 0 6px; padding-top:0; border:none; align-items:center; }
+  #doc.reader-v2 .unit-local > .hd :is(h4,h6) { font-size:14px; color:var(--text2); font-weight:500; }
+  #doc.reader-v2 .unit-local > .in { padding-left:24px; }
+  #doc.reader-v2 .unit-card .bd > blockquote:first-child { padding-left:10px; }
+  #doc.reader-v2 .read-links { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 14px; user-select:none; }
+  #doc.reader-v2 .read-links > * { display:inline-flex; gap:6px; align-items:baseline; color:var(--text2);
+    border:1px solid var(--line); padding:3px 8px; border-radius:7px; min-width:0; font-size:12px; line-height:1.5; }
+  #doc.reader-v2 .read-links small { font-size:inherit; }
+  #doc.reader-v2 .read-links b { font-weight:550; overflow-wrap:anywhere; }
+  #doc.reader-v2 .read-links a b { color:var(--ink); }
+  #doc.reader-v2 .read-links a:hover { background:var(--fresh); text-decoration:none; }
+  #toc .region-links { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; border-top:1px solid var(--line);
+    padding:14px 4px 8px; margin-top:14px; }
+  #toc .region-links > span { grid-column:1/-1; color:var(--text2); font-size:12px; }
+  #toc .region-link { justify-content:center; padding:6px; font-size:13px; color:var(--text); background:var(--group); }
+  #toc .region-link[aria-current=page] { color:var(--accent); background:var(--fresh); }
+  .region-head { display:flex; gap:8px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--line); padding-bottom:10px; }
+  .region-head span { font-size:13px; color:var(--text2); margin-right:auto; }
+  #notice .read-warning { background:var(--warn-bg); flex-wrap:wrap; font-size:13px; }
+  #notice .read-warning span { min-width:0; overflow-wrap:anywhere; }
+  #notice .read-warning details { margin-left:auto; min-width:0; }
+  #notice .read-warning details[open] { flex:1 0 100%; }
+  #notice .read-warning summary { cursor:pointer; font-weight:550; }
+  #notice .issue-lines { margin:6px 0 10px; max-height:35vh; overflow:auto; overflow-wrap:anywhere; }
+  #notice .issue-lines div { border-top:1px solid var(--line); padding:4px 0; }
+  .issue-id { margin-left:8px; padding:3px 6px; border-radius:5px; background:var(--warn-bg);
+    color:var(--text); font-weight:450; font-size:12px; user-select:none; }
+  #doc.reader-v2 .blind-page .stem { font-size:18px; line-height:1.75; }
+  #doc.reader-v2 p.stem { color:var(--text2); padding:14px; border-radius:9px; background:var(--warn-bg); }
+  @media (prefers-color-scheme:dark) {
+    #doc.reader-v2 { --ink:#94c4ff; --method:#83d6be; }
+  }
+  @media (max-width:640px) {
+    #doc.reader-v2 .unit-card { padding-inline:11px; }
+    #doc.reader-v2 .unit-card .unit-card > .in, #doc.reader-v2 .unit-local > .in { padding-left:0; }
+    #doc.reader-v2 .unit-card > .hd { gap:4px; }
+    #doc.reader-v2 .unit-card > .hd > :is(h3,h4,h5,h6) { flex:1 1 98px; overflow-wrap:anywhere; }
+    #doc.reader-v2 .block-head { flex-wrap:wrap; }
+  }
+}
+
+/* 打印沿用原文顺序，避免把同一段共享方法反复印在题下。 */
+@media print {
+  .method-embed, .blind-tools, .blind-note { display:none !important; }
+}
+/* 题内解法沿用纸面底色，批注高亮仍由下层统一绘制。 */
+@media screen {
+  .method-embed { border-left:2px solid color-mix(in srgb,var(--method) 38%, transparent);
+    margin:13px 0 15px; padding-left:13px; }
+  .method-head { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; line-height:1.55; }
+  .method-head .method-toggle { position:static; flex:none; height:24px; width:15px; opacity:1; color:var(--method); }
+  .method-head strong { color:var(--method); font-weight:580; font-size:14px; min-width:0; overflow-wrap:anywhere; }
+  .method-head a, .method-count, .method-head button.bare { color:var(--text2); font-size:12px; }
+  .method-head a { margin-left:auto; cursor:pointer; }
+  .method-head a:hover { color:var(--ink); }
+  .method-head .no { user-select:none; }
+  #doc.reader-v2 .method-text .bd > blockquote { margin:6px 0; padding:0; border:0; }
+  #doc.reader-v2 .method-text .bd > blockquote > ul { margin:0; padding-left:22px; }
+  .method-text .bd { font-size:15px; }
+  #doc.reader-v2 .unit-card .method-store { margin-top:10px; padding:0 12px; border:1px dashed var(--unit-edge);
+    border-radius:9px; }
+  #doc.reader-v2 .unit-card .method-store > .hd { padding:8px 0; align-items:center; }
+  #doc.reader-v2 .unit-card .method-store > .hd h5 { color:var(--text2); font-size:13px; font-weight:500; }
+  #doc.reader-v2 .method-store > .hd .unit-type { background:transparent; color:var(--text2); padding-inline:0; }
+  @media (max-width:640px) {
+    .method-embed { padding-left:8px; }
+    .method-head strong { flex:1 1 74%; }
+  }
+  .blind-tools, .note-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .blind-tools { border-top:1px solid var(--line); padding:16px 0; }
+  .blind-tools button:first-child { color:var(--ink); }
+  .blind-note { margin:2px 0 16px; border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .blind-note p { color:var(--text2); font-size:13px; margin:0 0 12px; }
+  .note-preview img { display:block; max-height:28vh; border-radius:6px; margin:4px 0 12px; }
+  .blind-note textarea { min-height:58px; display:block; font-size:15px; padding:9px 12px; }
+  .note-actions { margin-top:12px; }
+  .note-actions button:first-child { margin-right:auto; }
+  .reader-v2 .blind-nav { justify-content:flex-start; margin:16px 0 0; }
+  .reader-v2 .blind-nav .bare { margin-left:auto; }
+}

@@ -425,9 +425,26 @@ function make(markdownit, katex) {
     return h;
   }
 
-  /* 一段 → {head, body}。o: {f, level, label, ins:[{at,html}], refs} */
+  // 服务按整稿的 Unicode 码点计数。必须先转为段内位置，再按 JS 字符串下标切。
+  function readSpan(raw, obj, span) {
+    const r = obj?.range;
+    if (![r, span].every(a => Array.isArray(a) && a.length === 2 && a.every(Number.isSafeInteger))) return null;
+    if (r[0] < 0 || span[0] < r[0] || span[0] >= span[1] || span[1] > r[1] ||
+        r[1] - r[0] !== (astral(raw) ? [...raw].length : raw.length)) return null;
+    return span.map(i => fromCP(raw, i-r[0]));
+  }
+  function readingRaw(raw, obj) {
+    const span = obj?.valid && readSpan(raw, obj, obj.meta_range);
+    if (!span) return raw;
+    const [a,b] = span;
+    if (raw[a-1] !== '\n' || raw.slice(b).trim()) return raw;
+    return raw.slice(0,a) + raw.slice(a,b).replace(/[^\n]/g,' ') + raw.slice(b);
+  }
+
+  /* 一段 → {head, body}。o: {f, level, label, ins:[{at,html}], refs, object} */
   function part(raw, o = {}) {
-    let src = raw = raw.replace(/\r/g, ' ');               /* 单独的回车符会让行数对不上 */
+    raw = raw.replace(/\r/g, ' ');
+    let src = readingRaw(raw, o.object);
     if (o.level && o.label) {                              /* 「标签：待定」那一行画成标题旁的按钮；用等长空格顶替，后面的位置不变 */
       const m = /^[^\n]*\n(?:[ \t]*\n)*([ \t]*标签[：:][ \t]*\S*[ \t]*)(?=\n|$)/.exec(raw);
       if (m) src = raw.slice(0, m[0].length - m[1].length) + ' '.repeat(m[1].length) + raw.slice(m[0].length);
@@ -465,8 +482,69 @@ function make(markdownit, katex) {
       return { up, ex: !!sheet && isEx(p) && !lone(p) && up >= 0 };
     });
   }
+  /* 旧小抄中知识点、方法和易错共用编号。只读直接上级，不按相邻顺序猜归属。
+     保留 Markdown 原有父子关系和定位键。分类是分隔线，条目里的小标题仍单独折叠。 */
+  const cards = {point:'知识点', single:'例题', synthesis:'综合题', method:'方法', entry:'附录'};
+  // 两个专门区域只供阅读。它们没有块号，不参与练习统计。
+  function regions(structure) {
+    if (!structure) return [];
+    const list = [];
+    for (const [kind,title] of [['combined','综合题'],['appendix','附录']]) {
+      const key = structure[kind+'_key'], section = key && structure.by_key[key];
+      if (!section) continue;
+      const [a,b] = section.subtree_range;
+      const keys = Object.keys(structure.by_key).filter(k => {
+        const [start,end] = structure.by_key[k].range;
+        return start >= a && end <= b;
+      });
+      list.push({kind,key,title,keys});
+    }
+    return list;
+  }
+  function cardRoles(parts, sheet, tree, structure) {
+    const roles = new Map();
+    if (structure) {
+      for (const p of parts) {
+        const x = structure.by_key[p.key];
+        if (!x) continue;
+        const kind = x.kind, badge = cards[kind];
+        const card = badge && (kind === 'single' || kind === 'synthesis' ? 'question' : kind);
+        roles.set(p.key, {kind, card, badge, id:x.id, local:kind === 'answer' || kind === 'attempt'});
+      }
+      return roles;
+    }
+    if (!sheet) return roles;
+    parts.forEach((p, i) => {
+      const parent = parts[tree[i].up];
+      const category = roles.get(parent?.key)?.group;
+      if (isKind(p) && parent?.id) {
+        roles.set(p.key, {local:true});
+      } else if (isKind(p) && !category && p.level < 6) {
+        roles.set(p.key, {group:p.title, divider:parts[i+1]?.level > p.level});
+      } else if (lone(p)) {
+        roles.set(p.key, {card:'question', badge:'题 '+p.id.split('-e')[1]});
+      } else if (isItem(p) || (p.level && category && !isEx(p))) {
+        const method = category === '解答方法' || category === '易错';
+        roles.set(p.key, {card:method ? 'method' : 'point', badge:method ? category : ''});
+      }
+    });
+    return roles;
+  }
+  function readingName(p, roles) {
+    const role = roles?.get(p.key), badge = role?.badge;
+    if (!badge) return p.title;
+    if (role.kind) return badge+' · '+p.title;
+    const text = p.id === p.title ? '' : tocName(p).text;
+    return text ? badge+' · '+text : badge;
+  }
   /* 目录里列哪些标题。d：第几层（0 起）；name：全文的名字。页面上第三层只列现在这一节的，导出只列前两层 */
-  function toc(parts, sheet) {
+  function toc(parts, sheet, structure) {
+    if (structure?.schema === 'v2' && Object.keys(structure.by_key).length) {
+      return parts.filter(p => {
+        const kind = structure.by_key[p.key]?.kind;
+        return cards[kind] || kind === 'module' || kind === 'block';
+      }).map(p => ({p,d:Math.max(0,p.level-2),name:false}));
+    }
     const dp = deep(parts, sheet);
     const ps = parts.filter(p => p.level && !(sheet && (dp ? p.level > 5 : isEx(p) || p.level > 3)));
     const one = ps.length > 1 && ps[0].level === Math.min(...ps.map(p => p.level)) && ps.filter(p => p.level === ps[0].level).length === 1;      /* 只有一个最大的标题，就是全文的名字 */
@@ -479,7 +557,11 @@ function make(markdownit, katex) {
     return { code: m && !id ? m[1] : '', text: id || (m ? m[2] : p.title) };
   }
   /* 文内链接 [字](#名字) 指的是哪一段：编号相同，或者标题相同（不分大小写、空格和连字符），再不然看标题的第一个词。t 是 # 后面那一截，已经解过 % 编码 */
-  function target(parts, t) {
+  function target(parts, t, structure) {
+    if (structure) {
+      if (!Object.hasOwn(structure.by_id,t) || structure.duplicates.includes(t)) return null;
+      return parts.find(p => p.key === structure.by_id[t] && !p.locked) || null;
+    }
     const lo = t.toLowerCase(), k = lo.replace(/[\s-]+/g, '');
     return parts.find(p => (p.id || '').toLowerCase() === lo || p.title.toLowerCase().replace(/[\s-]+/g, '') === k) || parts.find(p => p.title.split(/[\s·:：]/)[0].toLowerCase() === lo) || null;
   }
@@ -508,7 +590,8 @@ function make(markdownit, katex) {
     return { items, off, row: lab => lab === l };
   }
 
-  return { md, part, one, line, tex, symbols, strip, chip, refs, refsOf, tikzPre, toCP, fromCP, isEx, lone, isItem, hidesAnswer, own, KINDS, isKind, CODE, deep, nest, toc, tocName, target, keep, esc, LABELS };
+  return { md, part, one, line, tex, symbols, strip, chip, refs, refsOf, tikzPre, toCP, fromCP, readSpan, readingRaw,
+    isEx, lone, isItem, hidesAnswer, own, KINDS, isKind, CODE, deep, nest, cardRoles, readingName, regions, toc, tocName, target, keep, esc, LABELS };
 }
 root.MdRender = { make, esc };
 if (typeof module !== 'undefined') module.exports = { make, esc };

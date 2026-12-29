@@ -1,6 +1,9 @@
+import { compare, localActions } from './ui-maintain.js';
 import { R, LABELS, stage, docEl, side, pop, tray, toc, S, slim, h, btn, toCP, partOf, composing, newId, toast } from './ui-base.js';
 import { done, call, drawn, use, act, sayErr, run, draft, sent, open, take, refresh } from './ui-session.js';
-import { menuEl, closeMenu } from './ui-bar.js';
+import { menuEl, closeMenu, modifier, shortcut } from './ui-bar.js';
+import { hostFor, unitFor } from './ui-structure.js';
+import { openPeek } from './ui-peek.js';
 import { nodes, isItem, isKind, draws, draw, here, folds, setFold, reveal, goto, showToc, jump, labelMenu } from './ui-reader.js';
 import { ATOM, source, cards, row, syncCards, grow, once, saveNew, saveReply, later, layout, hot, under, pick } from './ui-cards.js';
 
@@ -9,7 +12,9 @@ function hidePop() { pop.hidden = true; S.sel = null; }
 function showPop(sel, q) {
   S.sel = sel;
   const p = partOf(sel.unit);
-  pop.replaceChildren(...[S.move && btn('连到这里', () => moveTo(sel), 'main'), btn('批注', () => { S.move = null; compose(sel); }), !S.move && sel.s !== undefined && (marked(sel) ? btn('去掉标记', () => unmark(sel)) : btn('标记', () => mark(sel))), S.edit && !p.locked && !S.move && btn('编辑', () => edit(sel.unit, sel.s))].filter(Boolean));
+  const edits = !S.edit || p.locked || S.move ? [] : S.doc.structure
+    ? localActions(sel) : [btn('编辑', () => edit(sel.unit, sel.s))];
+  pop.replaceChildren(...[S.move && btn('连到这里', () => moveTo(sel), 'main'), btn('批注', () => { S.move = null; compose(sel); }), !S.move && sel.s !== undefined && (marked(sel) ? btn('去掉标记', () => unmark(sel)) : btn('标记', () => mark(sel))), ...edits].filter(Boolean));
   pop.hidden = false;
   const o = stage.getBoundingClientRect();
   pop.style.left = Math.max(4, Math.min(q.left - o.left, docEl.offsetWidth - pop.offsetWidth)) + 'px';
@@ -66,11 +71,20 @@ function leave(k) {
   if (S.ime) return void setTimeout(() => leave(k), 60);
   if (k.startsWith('new:')) saveNew(k); else if (k.startsWith('r:')) saveReply(k.slice(2));
 }
-function link(a) {
+export function link(a) {
   const u = a.dataset.href || '';
   if (/^(https?|mailto):/i.test(u)) return void window.open(u, '_blank', 'noopener,noreferrer');
   let t = u; try { t = decodeURIComponent(u); } catch (x) { /* 原样 */ }
-  if (t.startsWith('#')) { const p = R.target(S.doc.parts, t.slice(1)); if (!p) return toast('找不到这个标题'); history.replaceState({ y: scrollY, at: here() }, ''); history.pushState({ k: p.key }, ''); return jump(p.key); }      /* 浏览器的后退能回到点链接的地方 */
+  if (t.startsWith('#')) {
+    const id = t.slice(1), view = S.doc.structure;
+    if (view?.duplicates.includes(id)) return toast('编号重复，无法确定跳到哪一处，请先核对');
+    if (!a.hasAttribute('data-original') && openPeek(id)) return;
+    const p = R.target(S.doc.parts, id, view);
+    if (!p) return toast(view ? '找不到这个编号或标题' : '找不到这个标题');
+    history.replaceState({ y:scrollY, at:here() }, '');
+    history.pushState({ k:p.key }, '');
+    return jump(p.key);
+  }
   t = t.replace(/^file:\/\//, '').replace(/#.*$/, '');
   if (/\.(md|markdown)$/i.test(t)) return call('/api/open', { path: t.startsWith('/') ? t : S.doc.dir + '/' + t }).then(j => open(j.id), x => toast(x.msg));
   toast('这是本机文件：' + t);
@@ -99,16 +113,20 @@ function restore(k, old) {
 }
 function copy(t) { navigator.clipboard.writeText(t).then(() => toast('已复制'), () => toast('没能复制，请再点一次')); }
 function setEdit(on, quiet) {
-  if (!on && !quiet) {
+  // 旧稿留下的草稿不能替新版开编辑，也不能在关闭新版编辑时被清掉。
+  if (quiet && S.doc?.structure) on = false;
+  if (!on && !quiet && !S.doc?.structure) {
     const left = S.doc.parts.find(p => { const x = S.drafts['p:' + p.key]; return x && x.text !== p.raw.trimEnd() && x.text !== x.raw; }), form = Object.keys(S.drafts).find(k => k.startsWith('add:') && !orphan(k) && (S.drafts[k].title || S.drafts[k].text || '').trim());
     if (left || form) { const k = left ? left.key : homeOf(form); S.folds[k] = false; folds(); reveal(k); return toast('这里还有没保存的字。先保存或取消，再关掉编辑'); }
     for (const k of Object.keys(S.drafts)) if (/^(p|add):/.test(k) && !orphan(k)) draft(k, null);
     document.querySelectorAll('[data-form]').forEach(f => f.remove());
   }
+  if (S.doc?.structure && S.edit !== on) getSelection().removeAllRanges();
   S.edit = on; document.body.classList.toggle('editing', on); hidePop();
   if (!quiet && S.doc) { if (document.activeElement) document.activeElement.blur(); draw(); }
 }
 function edit(k, at) {
+  if (S.doc.structure) return compare(k);
   const p = partOf(k);
   if (p.locked) return toast('这一段在工具外被改过，先决定那处改动');
   getSelection().removeAllRanges(); hidePop();
@@ -143,8 +161,8 @@ function editor(p, x) {
   });
   const t = h('textarea', { 'data-d': k, value: x.text, spellcheck: 'false', 'aria-label': '编辑 ' + (p.title || '开头'),
     oninput: () => { draft(k, { text: t.value }); grow(t); layout(); clearTimeout(tm); tm = setTimeout(() => { show(); layout(); }, 260); },
-    onkeydown: e => { if (composing(e)) return; if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); if (t.value === p.raw.trimEnd()) end(); else msg.textContent = '还没保存。要放弃请点「取消」'; } } });
-  const row = h('div.row', {}, btn('保存', save, 'main'), btn('取消', () => { const old = S.drafts[k]; end(); if (old.text !== p.raw.trimEnd()) toast('已放弃修改', '找回来', () => restore(k, old)); }), h('kbd', {}, '⌘↩ 保存'), msg);
+    onkeydown: e => { if (composing(e)) return; if (e.key === 'Enter' && (modifier(e) || e.ctrlKey)) { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); if (t.value === p.raw.trimEnd()) end(); else msg.textContent = '还没保存。要放弃请点「取消」'; } } });
+  const row = h('div.row', {}, btn('保存', save, 'main'), btn('取消', () => { const old = S.drafts[k]; end(); if (old.text !== p.raw.trimEnd()) toast('已放弃修改', '找回来', () => restore(k, old)); }), h('kbd', {}, `${shortcut}↩ 保存`), msg);
   setTimeout(() => { grow(t); show(); layout(); }, 0);
   return h('div.ed', {}, t, row, pv);
 }
@@ -154,7 +172,13 @@ function addForm(kind, unit) {
   if (kind === 'example') S.folds['ex:' + unit] = false;      /* 旧格式：条目下面的例题 */
   S.folds[unit] = false;
   draw();
-  document.querySelector(`[data-d="${CSS.escape(k + ':t')}"]`).focus();
+  const input = document.querySelector(`[data-d="${CSS.escape(k + ':t')}"]`);
+  if (!input) return;
+  const form = input.closest('[data-form]');
+  const r = form.getBoundingClientRect();
+  // 新增框整个放进视野，给底部的保存提醒留出位置。
+  if (r.bottom > innerHeight - 108 || r.top < 80) form.scrollIntoView({block:'center'});
+  input.focus({preventScroll:true});
 }
 // 只在新增原文能逐字核对时，把迟到的续写接到刚存好的条目上。
 function continueAdded(k, revision, doc, merged) {
@@ -203,7 +227,7 @@ function placeForm(k) {
     } catch (e) { msg.textContent = e.msg; }
   });
   const ti = h('input', { 'data-d': k + ':t', placeholder: ex ? '例题的名字' : '条目的名字', value: x.title, oninput: () => draft(k, { title: ti.value }) });
-  const tx = h('textarea', { 'data-d': k, spellcheck: 'false', placeholder: ex ? '题目。写一行 --- 解答 ---，下面写解答' : '内容（Markdown，公式写 $…$）', value: x.text, oninput: () => { draft(k, { text: tx.value }); grow(tx); layout(); }, onkeydown: e => { if (!composing(e) && e.key === 'Enter' && e.metaKey) { e.preventDefault(); save(); } } });
+  const tx = h('textarea', { 'data-d': k, spellcheck: 'false', placeholder: ex ? '题目。写一行 --- 解答 ---，下面写解答' : '内容（Markdown，公式写 $…$）', value: x.text, oninput: () => { draft(k, { text: tx.value }); grow(tx); layout(); }, onkeydown: e => { if (!composing(e) && e.key === 'Enter' && modifier(e)) { e.preventDefault(); save(); } } });
   const f = h('div.ed.no', { 'data-form': k }, h('b', {}, ex ? '加例题' : '加' + (to || '条目')), ti, tx, h('div.row', {}, btn(x.savedUnit ? '查看已保存的 '+x.savedUnit : '加进去', save, 'main'), btn('取消', () => { const x = S.drafts[k]; gone(); if ((x.title || '').trim() || (x.text || '').trim()) toast('已放弃', '找回来', () => restore(k, x)); }), msg));
   if (type) n.kids.prepend(f); else (ex ? n.inn : n.kids).append(f);
 }
@@ -213,6 +237,8 @@ async function upload(file) { return (await call('/api/image?f=' + S.id, file, t
 const picks = dt => [...(dt && dt.files || [])].filter(f => /^image\//.test(f.type) || /\.(heic|heif|png|jpe?g|gif|webp)$/i.test(f.name));
 async function images(files, target, sel) {
   const t = target && target.closest && target.closest('textarea[data-d]'), id = S.id;
+  if (target?.closest?.('#maintain') || (S.doc?.structure && !S.masked && !sel && !t))
+    return toast('请先选中正文或打开批注，再贴图片');
   for (const f of files) {
     let p;
     try { p = await upload(f); } catch (e) { toast(e.msg); return; }
@@ -249,6 +275,7 @@ function place(el) {
 }
 function lineOf(b) { for (let x = b; x; x = x.previousElementSibling) if (x.dataset.l) return +x.dataset.l.split(',')[1]; return 0; }
 async function put(path, blk) {
+  if (S.doc.structure) return toast('请把图片贴到批注中');
   const k = blk.closest('.pt').dataset.k, p = partOf(k), md = `![](${path})`, ex = S.doc.sheet && /e\d+(\/|$)/.test(k) && k.split('/')[0];
   let j;
   try {
@@ -269,7 +296,9 @@ export function initEditor({on}) {
     hidePop();
     // 只想换块时保留半句回复，不能因为翻页就把它送进批注记录。
     const nav = '[data-block],.block-nav,.block-head,.switch-page,#toc [data-go],.tocb,' +
-      'a[data-href^="#"],#bar [aria-haspopup="menu"],.menu';
+      'a[data-href^="#"],#bar [aria-haspopup="menu"],.menu,.split-open,.split-bar,.split-points,.split-questions,#peek,#maintain,.m-edit,.m-more' +
+      (S.doc?.structure ? ',#bar .edb' : '') +
+      (S.split || document.getElementById('peek') ? ',#bar input,#toc' : '');
     if (e.target.closest?.(nav)) return;
     /* 点别处：写了字的批注自动保存，空的收走 */
     const a = document.activeElement;
@@ -300,7 +329,7 @@ export function initEditor({on}) {
     const hitc = under(e), o = stage.getBoundingClientRect(), hm = !hitc && S.hl.find(m => m.bands.some(b => e.clientX - o.left >= b.l - 2 && e.clientX - o.left <= b.r + 2 && e.clientY - o.top >= b.t - 1 && e.clientY - o.top <= b.b + 1));
     if (hitc) return pick(hitc);
     if (hm && !(at && pt)) { const b = hm.bands[0]; return void setTimeout(() => showPop({ unit: hm.unit, s: hm.s, e: hm.e }, { left: b.l + o.left, top: b.t + o.top }), 1); }      /* 等松开鼠标那次检查过去，不然刚出来又被收走 */
-    if (at && pt) return showPop({ unit: pt.dataset.k, s: +at.dataset.s, e: +at.dataset.e, view: '图' }, at.getBoundingClientRect());
+    if (at && pt) return showPop({ unit: unitFor(hostFor(at)), s: +at.dataset.s, e: +at.dataset.e, view: '图' }, at.getBoundingClientRect());
     if (S.active) pick(null);
     const hd = pt && pt.classList.contains('fo') && e.target.closest('.hd');      /* 题目、解答：点标题那一行就能展开 */
     if (hd && hd.parentElement === pt) setFold(pt.dataset.k, !nodes.get(pt.dataset.k).inn.hidden);
@@ -310,11 +339,14 @@ export function initEditor({on}) {
   on(docEl, 'dblclick', e => {                   /* 编辑开着：双击哪里就改哪里 */
     if (!S.edit || !S.doc || e.target.closest('button,.ed,a,textarea,input')) return;
     const s = getSelection(), sel = s.rangeCount && !s.isCollapsed ? source(s.getRangeAt(0)) : null;
-    if (sel) edit(sel.unit, sel.s);
+    if (sel && !S.doc.structure) edit(sel.unit, sel.s);
   });
   on(document, 'beforepaste', e => { if (S.doc && !inField(e.target)) e.preventDefault(); });      /* Safari：没点输入框时也允许粘贴 */
   on(document, 'paste', e => {
-    if (S.masked) return;
+    if (S.masked) {
+      if (e.clipboardData?.files.length) e.preventDefault();
+      return;
+    }
     const f = picks(e.clipboardData);
     if (!S.doc || !f.length) return;
     e.preventDefault();
@@ -322,5 +354,14 @@ export function initEditor({on}) {
     images(f, c || e.target, S.sel);
   });
   on(document, 'dragover', e => { if (S.doc && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
-  on(document, 'drop', e => { if (S.masked || !S.doc || !e.dataTransfer.files.length) return; e.preventDefault(); const f = picks(e.dataTransfer); if (!f.length) return toast('这里只能放图片'); const b = e.target.closest('.bd > *, .hd'); if (b && !inField(e.target)) S.last = b; images(f, e.target, null); });
+  on(document, 'drop', e => {
+    if (!S.doc || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    if (S.masked) return;
+    const f = picks(e.dataTransfer);
+    if (!f.length) return toast('这里只能放图片');
+    const b = e.target.closest('.bd > *, .hd');
+    if (b && !inField(e.target)) S.last = b;
+    images(f, e.target, null);
+  });
 }

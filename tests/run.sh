@@ -16,6 +16,8 @@ if [ -z "$NO_BROWSER" ]; then
   [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] || { echo "没有找到 Google Chrome，浏览器那几组跑不了。装上它，或者用 NO_BROWSER=1 tests/run.sh 只跑其余的"; exit 2; }
   node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)' || { echo "node 太旧（$(node --version)），浏览器那几组要 22 或更新。升级它，或者用 NO_BROWSER=1 tests/run.sh 只跑其余的"; exit 2; }
 fi
+[ -f tests/test_m7_workflow.py ] || { echo "缺少二轮建稿和带练测试"; exit 2; }
+[ -f tests/test_m12_workflow.py ] || { echo "缺少二轮全流程测试"; exit 2; }
 t=$(mktemp -d) || exit 1
 export MDNOTE_DATA="$t/data" MDNOTE_PORT=49392
 pids=()
@@ -28,9 +30,38 @@ if [ -z "$NO_BROWSER" ]; then
   go feedback node tests/feedback.mjs
   go revision node tests/revision.mjs
   go blocks node tests/blocks.mjs
+  go unit-cards node tests/unit-cards.mjs
+  go reader-v2 node tests/reader-v2.mjs
+  go reader-v2-ux node tests/reader-v2-ux.mjs
+  go reader-m9 node tests/reader-m9.mjs
+  go reader-m10 node tests/reader-m10.mjs
+  go reader-m11 node tests/reader-m11.mjs
   go reader-release node tests/reader-release.mjs
   for g in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do go "e2e-$g" node tests/e2e.mjs $g $1; done; fi
 wait "${pids[@]}"
 bad=0
-for f in "$t"/*.rc; do n=${f%.rc}; if [ "$(cat "$f")" = 0 ]; then echo "通过  $(basename "$n")  $(tail -3 "$n" | grep -E '项|Ran' | head -1)$(tail -1 "$n" | grep -o 'skipped=[0-9]*' | sed 's/skipped=/，跳过 /')"; else bad=1; echo "不对  $(basename "$n")"; grep -vE '^ok' "$n" | tail -40 | cut -c1-700; fi; done
+# unittest 会先写入标准错误，旧版回读等输出可能稍后才到。按内容找统计行。
+summary() {
+  awk '
+    /^Ran [0-9]+ tests? in / { ran = $0 }
+    /^OK / && match($0, /skipped=[0-9]+/) { skipped = "，跳过 " substr($0, RSTART+8, RLENGTH-8) }
+    /^通过 / { passed++; next }
+    /项|组|通过/ { result = $0 }
+    END {
+      if (ran) print ran skipped
+      else if (result) print result
+      else if (passed) print passed " 项通过"
+    }
+  ' "$1"
+}
+for f in "$t"/*.rc; do
+  n=${f%.rc}
+  if [ "$(cat "$f")" = 0 ]; then
+    echo "通过  $(basename "$n")  $(summary "$n")"
+  else
+    bad=1
+    echo "不对  $(basename "$n")"
+    grep -vE '^ok' "$n" | tail -40 | cut -c1-700
+  fi
+done
 rm -rf "$t"; exit $bad

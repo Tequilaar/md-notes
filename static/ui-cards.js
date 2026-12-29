@@ -1,9 +1,11 @@
 import { armCard, proof, preview, removeComment } from './ui-approval.js';
+import { commentBadge } from './ui-collect.js';
 import { R, $, bar, stage, docEl, side, wires, bands, WHO, S, narrow, h, btn, toCP, fromCP, partOf, composing, when, moving, toast } from './ui-base.js';
 import { call, drawn, use, act, sayErr, run, draft, sent, refresh, off } from './ui-session.js';
-import { next, menu, item } from './ui-bar.js';
+import { next, menu, item, modifier, shortcut } from './ui-bar.js';
 import { nodes, isItem, sugParts, labelIn, labelRow, chipOf, draws, draw, keepFocus } from './ui-reader.js';
 import { restore } from './ui-editor.js';
+import { hostFor, unitFor, visibleHosts, hostCounts } from './ui-structure.js';
 
 function glyphs(leaf) {                                     /* 公式里每个画出来的字，对应 LaTeX 的哪一段 */
   if (leaf._g !== undefined) return leaf._g;
@@ -19,16 +21,22 @@ const ATOM = 'img[data-s],figure[data-s],.html[data-s],.ext[data-s],.bad[data-s]
 function source(r) {                                        /* 网页上的选区 → {unit, s, e, view} */
   let unit = null, s = Infinity, e = -1, more = false;
   const root = r.commonAncestorContainer, box = root.nodeType === 1 ? root : root.parentElement;
-  const add = (pt, a, b) => { if (!pt) return; const k = pt.dataset.k; if (unit === null) unit = k; if (k !== unit) { more = true; return; } s = Math.min(s, a); e = Math.max(e, b); };
+  let host;
+  const add = (pt, a, b) => {
+    if (!pt || more) return;
+    if (!host) { host = pt; unit = unitFor(pt); }
+    if (pt !== host) { more = true; return; }
+    s = Math.min(s, a); e = Math.max(e, b);
+  };
   const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, n => n.nodeType === 1 ? (n.hidden || n.classList.contains('no') || n.classList.contains('ed') ? NodeFilter.FILTER_REJECT : n.matches(ATOM) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT);
   const self = root.nodeType === 3 || (root.nodeType === 1 && root.matches(ATOM));      /* 选区就在一张图里 */
   for (let t = self ? root : w.nextNode(); t; t = self ? null : w.nextNode()) {
     if (!r.intersectsNode(t) || (t.nodeType === 3 && t.parentElement.closest('.no,.ed'))) continue;
-    const el = t.nodeType === 1 ? t : t.parentElement, leaf = el.closest('[data-s]'), pt = el.closest('.pt');
+    const el = t.nodeType === 1 ? t : t.parentElement, leaf = el.closest('[data-s]'), pt = hostFor(el);
     if (t.nodeType === 1) { add(pt, +t.dataset.s, +t.dataset.e); continue; }
     const a = t === r.startContainer ? r.startOffset : 0, b = t === r.endContainer ? r.endOffset : t.length;
     if (b <= a || !t.data.slice(a, b).trim()) continue;
-    if (!leaf) { const l = el.closest('[data-l]'), p = pt && partOf(pt.dataset.k); if (l && p) { const [x, y] = l.dataset.l.split(','), ls = p.raw.split('\n'); add(pt, ls.slice(0, +x).join('\n').length + (+x ? 1 : 0), ls.slice(0, +y).join('\n').length); } continue; }
+    if (!leaf) { const l = el.closest('[data-l]'), p = pt && partOf(unitFor(pt)); if (l && p) { const [x, y] = l.dataset.l.split(','), ls = p.raw.split('\n'); add(pt, ls.slice(0, +x).join('\n').length + (+x ? 1 : 0), ls.slice(0, +y).join('\n').length); } continue; }
     const S0 = +leaf.dataset.s, E0 = +leaf.dataset.e;
     if (leaf.dataset.a !== undefined) add(pt, S0, E0);
     else if (leaf.classList.contains('tex')) {
@@ -42,15 +50,17 @@ function source(r) {                                        /* 网页上的选�
   const p = partOf(unit);
   if (!p) return null;
   /* 整条公式都选中了，就连两边的 $ 一起算 */
-  nodes.get(unit).el.querySelectorAll('.tex').forEach(l => { const g = l._g; if (g && g.syms && l.closest('.pt').dataset.k === unit) { const a = g.lo, b = g.hi; if (s === a) s = +l.dataset.s; if (e === b) e = +l.dataset.e; } });
-  const half = l => l._g && l._g.syms;                       /* 只选了公式的头或尾：把落单的 $ 还回去 */
-  nodes.get(unit).el.querySelectorAll('.tex').forEach(l => { if (!half(l) || l.closest('.pt').dataset.k !== unit) return; const a = +l.dataset.s, b = +l.dataset.e, g = l._g; if (s === a && e < g.hi && e > a) s = g.lo; if (e === b && s > g.lo && s < b) e = g.hi; });
+  const formulas = [...host.querySelectorAll('.tex')].filter(l=>hostFor(l)===host && l._g?.syms);
+  formulas.forEach(l => { const g = l._g; if (s === g.lo) s = +l.dataset.s; if (e === g.hi) e = +l.dataset.e; });
+  /* 只选了公式的头或尾：把落单的 $ 还回去 */
+  formulas.forEach(l => { const a = +l.dataset.s, b = +l.dataset.e, g = l._g; if (s === a && e < g.hi && e > a) s = g.lo; if (e === b && s > g.lo && s < b) e = g.hi; });
   while (s < e && /\s/.test(p.raw[s])) s++;
   while (e > s && /\s/.test(p.raw[e - 1])) e--;
-  return e > s ? { unit, s, e, more, view: r.toString().replace(/\u200b/g, '').replace(/\s+/g, ' ').trim().slice(0, 400) } : null;
+  const view = more ? p.raw.slice(s,e) : r.toString();
+  return e > s ? { unit, s, e, more, view: view.replace(/\u200b/g, '').replace(/\s+/g, ' ').trim().slice(0, 400) } : null;
 }
-function ranges(unit, s, e) {                               /* 原文的位置 → 网页上的字（或图） */
-  const n = nodes.get(unit), out = [];
+function ranges(unit, s, e, n=nodes.get(unit)) {             /* 原文的位置 → 网页上的字（或图） */
+  const out = [];
   if (!n) return out;
   for (const root of [n.hd, n.bd]) for (const l of root.querySelectorAll('[data-s]')) {
     const a = +l.dataset.s, b = +l.dataset.e;
@@ -115,6 +125,18 @@ function band(rs) {
       const c = (l.t + l.b) / 2 - o.top, H = Math.max(STD, l.b - l.t);
       out.push({ line: l, l: x0, r: x1, t: c - H / 2, b: c + H / 2 });
     }
+  }
+  // ranges 每次只取同一正文或题内方法，整组共用一个栏的可见矩形。
+  const pane=S.split && (rs[0]?.leaf || rs[0])?.closest('.split-pane');
+  if (pane) {
+    const q=pane.getBoundingClientRect();
+    return out.filter(b=>{
+      b.t=Math.max(b.t,q.top-o.top);
+      b.b=Math.min(b.b,q.bottom-o.top);
+      b.l=Math.max(b.l,q.left-o.left);
+      b.r=Math.min(b.r,q.right-o.left);
+      return b.t<b.b && b.l<b.r;
+    });
   }
   return out;
 }
@@ -187,7 +209,9 @@ function wanted() {
     out.push({ id: s.id, kind: 'sug', unit: s.pos.unit, s: at === undefined ? undefined : at + t.p, e: at === undefined ? undefined : Math.max(at + t.p, at + s.old.length - t.q), cut: s.state === 'open', sig: JSON.stringify([s, S.back === s.id, hasReason(s), row(s)]), data: s });
   }
   for (const c of d.comments) {
-    if (c.mark || (c.status === 'resolved' && !c.deleted_root && !S.done)) continue;
+    const filter = S.study?.collect?.filter;
+    const included = filter && d.collect?.comments[c.id]?.effective === filter;
+    if (c.mark || (c.status === 'resolved' && !c.deleted_root && !S.done && !included)) continue;
     const raw = c.pos.unit != null ? partOf(c.pos.unit).raw : '';
     out.push({ id: c.id, kind: 'com', unit: c.pos.unit, s: c.pos.s === undefined ? undefined : fromCP(raw, c.pos.s), e: c.pos.e === undefined ? undefined : fromCP(raw, c.pos.e), sig: JSON.stringify([c, !!S.drafts['r:' + c.id], !!S.drafts['e:' + c.id], c.replies.map(r => !!S.drafts['e:' + r.id])]), data: c });
   }
@@ -209,6 +233,7 @@ function paint(c, sig) {
   c.drawn = sig || c.sig + (c === S.active);
   c.el.className = 'card ' + c.kind + (c === S.active ? ' on' : '') + (c.data.status === 'resolved' ? ' done' : '');
   c.el.replaceChildren(...VIEW[c.kind](c, c.data, c === S.active));
+  commentBadge(c);
   c.el.querySelectorAll('textarea').forEach(grow);
   draws(c.el);
   c.el.querySelectorAll('img').forEach(i => { i.addEventListener('load', later); if (i.closest('.tx')) i.addEventListener('click', () => window.open(i.src, '_blank', 'noopener')); });
@@ -223,7 +248,7 @@ function field(k, ph, save, cancel) {
     oninput: () => { draft(k, { text: t.value }); grow(t); show(); layout(); },
     onkeydown: e => {
       if (composing(e)) return;
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); }
+      if (e.key === 'Enter' && (modifier(e) || e.ctrlKey)) { e.preventDefault(); save(); }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (cancel) cancel(); else t.blur(); }
     } });
   t._save = save; show();
@@ -249,9 +274,9 @@ const lostNote = (c, d) => c.kind === 'com' && d.anchor && c.s === undefined ? h
 
 const VIEW = {
   new: (c, d) => [h('div.who', {}, h('span', {}, d.lost ? '原文变了，请重新选位置' : d.s === undefined ? '批注整段' : '新批注'), d.lost ? btn('重新选', () => moving(c.id), 'bare') : null),
-    ...field(c.id, '打字、听写，或 ⌘V 贴图', () => saveNew(c.id), () => { if (!(S.drafts[c.id].text || '').trim() && !draftTags(c.id).length) { draft(c.id, null); draw(); } else c.el.querySelector('textarea').blur(); }),
+    ...field(c.id, `打字、听写，或 ${shortcut}V 贴图`, () => saveNew(c.id), () => { if (!(S.drafts[c.id].text || '').trim() && !draftTags(c.id).length) { draft(c.id, null); draw(); } else c.el.querySelector('textarea').blur(); }),
     newTags(c),
-    h('div.act', {}, btn('保存', () => saveNew(c.id), 'main', { title: '写给自己看的，AI 不会来回答' }), btn('问 AI', () => saveNew(c.id, true), '', { title: '保存，并且要 Claude 或 Codex 回答' }), btn('放弃', () => { const x = S.drafts[c.id]; draft(c.id, null); draw(); if ((x.text || '').trim() || (x.tags || []).length) toast('已放弃', '找回来', () => { draft(c.id, x); draw(); }); }), h('kbd', {}, '⌘↩ 保存'))],
+    h('div.act', {}, btn('保存', () => saveNew(c.id), 'main', { title: '写给自己看的，AI 不会来回答' }), btn('问 AI', () => saveNew(c.id, true), '', { title: '保存，并且要 Claude 或 Codex 回答' }), btn('放弃', () => { const x = S.drafts[c.id]; draft(c.id, null); draw(); if ((x.text || '').trim() || (x.tags || []).length) toast('已放弃', '找回来', () => { draft(c.id, x); draw(); }); }), h('kbd', {}, `${shortcut}↩ 保存`))],
   com: (c, d, on) => {
     if (d.deleted_root) return [
       who(d, btn('找回来', () => run('/api/unremove', {to:d.id}), 'bare')), words(d),
@@ -341,10 +366,15 @@ function layout() {
   const o = stage.getBoundingClientRect(), base = side.offsetTop, all = [...cards.values()], frag = [], paths = [];
   const count = new Map();
   for (const c of all) {
-    const n = c.unit === null || c.unit === undefined ? null : nodes.get(c.unit);
+    const source = nodes.get(c.unit);
+    const hosts = source && (c.kind==='com' || c.kind==='new') ? visibleHosts(source).filter(x=>!x.el.closest('.collect-out')) : [];
+    const n = hosts[0] || source;
     c.bands = []; c.box = null; c.hid = false;
+    if (c.el.classList.contains('collect-out')) { c.hid = true; continue; }
     if (!n) { c.box = { top: 0, l: 0, x: 0, y: 0, loose: true }; continue; }
-    const tag = c.kind === 'sug' && chipOf(c.data, n), off = n.el.closest('.off,.topic-out') || n.el.classList.contains('topic-up'), rs = tag || c.s === undefined || c.kind === 'pend' ? [] : ranges(c.unit, c.s, c.e > c.s ? c.e : c.s + 1), first = rs[0] && (rs[0].nodeType === 1 ? rs[0] : rs[0].leaf), at = tag || first || (n.hd.isConnected ? n.hd : n.bd);
+    const tag = c.kind === 'sug' && chipOf(c.data, n), off = n.el.closest('.off,.topic-out,.collect-out') || n.el.classList.contains('topic-up');
+    const rs = tag || c.s === undefined || c.kind === 'pend' ? [] : ranges(c.unit, c.s, c.e > c.s ? c.e : c.s + 1, n);
+    const first = rs[0] && (rs[0].nodeType === 1 ? rs[0] : rs[0].leaf), at = tag || first || (n.hd.isConnected ? n.hd : n.bd);
     const shut = at.closest('[hidden]') || (at.closest('tr.off') ? at : null);
     if (off || shut) { c.hid = true; if (shut && !off && c.data.status !== 'resolved') for (let x = shut; x; x = x.parentElement && x.parentElement.closest('[hidden]')) { const s = x.closest('.pt'), k = x.classList.contains('exb') ? 'ex:' + s.dataset.k : s && s.dataset.k, v = count.get(k) || { com: 0, sug: 0, pend: 0, new: 0 }; v[c.kind]++; count.set(k, v); } continue; }
     if (narrow.matches && c.s === undefined && c.data.status !== 'resolved') { const v = count.get('=' + c.unit) || { com: 0, sug: 0, pend: 0, new: 0 }; v[c.kind]++; count.set('=' + c.unit, v); }      /* 窄窗口没有连线：说整段的，在标题旁写个数 */
@@ -360,10 +390,32 @@ function layout() {
       const g = document.createRange(); g.selectNodeContents(el);
       const q = el.tagName === 'TR' || el === tag ? el.getBoundingClientRect() : (g.getClientRects()[0] || el.getBoundingClientRect());
       c.box = { top: q.top - o.top, l: q.left - o.left, x: Math.min(q.right, o.right) - o.left, y: q.bottom - o.top };
+      const badge = at===n.hd && n.hd.querySelector('.collect-badge');
+      if (badge) c.box.x = Math.max(c.box.x, badge.getBoundingClientRect().right-o.left);
+    }
+    const pane=S.split && at.closest('.split-pane');
+    if (pane && !c.bands.length) {
+      const rect=pane.getBoundingClientRect(), t=rect.top-o.top, b=rect.bottom-o.top;
+      if (c.box.y<=t || c.box.top>=b || (first && !c.cut)) {
+        if (S.active!==c) { c.hid=true; c.box=null; continue; }
+        c.box.loose=true;
+        c.box.top=Math.max(t,Math.min(c.box.top,b-c.el.offsetHeight));
+      } else c.box.y=Math.min(b,c.box.y);
+    }
+    // 卡片和线已按当前阅读位置排好。其他可见的同源文字只补底色。
+    if (c.s !== undefined) for (const extra of hosts.slice(1)) {
+      c.bands.push(...band(ranges(c.unit,c.s,c.e,extra)));
     }
   }
-  S.hl = S.doc.comments.filter(c => c.mark && c.pos.unit != null && c.pos.s !== undefined).map(c => { const n = nodes.get(c.pos.unit), raw = partOf(c.pos.unit).raw, m = { id: c.id, unit: c.pos.unit, s: fromCP(raw, c.pos.s), e: fromCP(raw, c.pos.e) }; m.bands = !n || n.el.closest('.off') ? [] : band(ranges(m.unit, m.s, m.e).filter(r => !(r.leaf || r).closest('[hidden],tr.off'))); return m; });
+  S.hl = S.doc.comments.filter(c => c.mark && c.pos.unit != null && c.pos.s !== undefined).map(c => {
+    const n = nodes.get(c.pos.unit), raw = partOf(c.pos.unit).raw;
+    const m = { id:c.id, unit:c.pos.unit, s:fromCP(raw,c.pos.s), e:fromCP(raw,c.pos.e) };
+    m.bands = n ? visibleHosts(n).flatMap(host=>band(ranges(m.unit,m.s,m.e,host)
+      .filter(r=>!(r.leaf || r).closest('[hidden],.off,.topic-out,.collect-out')))) : [];
+    return m;
+  });
   counts(count);
+  if (S.doc.structure) hostCounts(nodes,cards);
   const L = all.filter(c => c.box);
   all.forEach(c => { c.el.style.visibility = c.hid ? 'hidden' : ''; if (c.hid) c.el.style.top = '0px'; c.el.toggleAttribute('inert', c.hid); });
   L.sort((a, b) => a.box.top - b.box.top || (a.box.f ?? a.box.l) - (b.box.f ?? b.box.l));

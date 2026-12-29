@@ -1,6 +1,7 @@
 """服务和命令行的测试：安全检查、图片接口、AI 命令、在写不了本机记录的沙盒里也能用。"""
 import http.client, json, os, socket, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
+from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import mdnote_core as core, mdnote_ops as ops, mdnote_server as srv
@@ -44,6 +45,50 @@ class Server(unittest.TestCase):
     def j(self, *a, **k):
         s, b, _ = self.req(*a, **k)
         return s, json.loads(b)
+
+    def test_default_service_reports_writable(self):
+        self.assertIs(self.j("GET", "/api/ping")[1].get("read_only"), False)
+
+    def test_read_only_begin_post_gate_and_shutdown(self):
+        path = self.dir / "只读.md"
+        path.write_bytes(SHEET.encode("utf-8"))
+        d = core.Doc(path)
+        core.remember(d)
+        with patch.dict(os.environ, MDNOTE_READ_ONLY="1"), srv.Server(("127.0.0.1", 0), srv.Handler) as httpd, \
+             patch.object(srv, "PORT", httpd.server_port):
+            runner = threading.Thread(target=httpd.serve_forever, args=(.02,), daemon=True)
+            runner.start()
+            try:
+                with self.subTest(step="ping"):
+                    self.assertIs(self.j("GET", "/api/ping")[1].get("read_only"), True)
+                with self.subTest(step="begin"):
+                    self.assertEqual(self.j("POST", "/api/begin", {"f": d.id}, token=False)[0], 403)
+                    status, result = self.j("POST", "/api/begin", {"f": d.id})
+                    self.assertEqual((status, result["ok"], result["id"]), (200, True, None))
+                    self.assertEqual(result["doc"], self.j("GET", "/api/doc?f=" + d.id)[1]["doc"])
+                    self.assertFalse(d.acc_path.exists())
+                    self.assertFalse((d.home / core.MIRROR).exists())
+                with self.subTest(step="post"):
+                    body = {"f": d.id, "unit": "L-03", "text": "不可写"}
+                    self.assertEqual(self.j("POST", "/api/comment", body, token=False)[0], 403)
+                    denied = (501, {"ok": False, "error": "当前处于只读模式，已禁止修改"})
+                    self.assertEqual(self.j("POST", "/api/comment", body), denied)
+                    # 即使在读取图片、解析请求内容或选择文件之前，也须统一拦下。
+                    direct = {"/api/open", "/api/forget", "/api/tikz", "/api/image", "/api/export",
+                              "/api/export/reveal", "/api/drafts", "/api/reveal", "/api/poke"}
+                    for route in sorted((set(srv.ACTIONS) | direct) - {"/api/begin"}):
+                        self.assertEqual(self.j("POST", route, b"!"), denied, route)
+                self.assertEqual(path.read_bytes(), SHEET.encode("utf-8"))
+                self.assertFalse(d.log.exists())
+                self.assertFalse(d.home.exists())
+                self.assertEqual(self.j("POST", "/api/shutdown", {})[0], 403)
+                origin = {"Origin": f"http://127.0.0.1:{srv.PORT}"}
+                self.assertEqual(self.j("POST", "/api/shutdown", {}, headers=origin), (200, {"ok": True}))
+                runner.join(3)
+                self.assertFalse(runner.is_alive())
+            finally:
+                httpd.shutdown()
+                runner.join(3)
 
     def test_explicit_decisions_only(self):
         path = self.dir / "先核对.md"
@@ -150,7 +195,37 @@ class Server(unittest.TestCase):
         self.assertIn(srv.TOKEN.encode(), b)
         self.assertIn("script-src 'self'", r.headers["Content-Security-Policy"])
         self.assertNotIn("Access-Control-Allow-Origin", r.headers)
-        self.assertEqual(oct(os.stat(core.data_dir() / "token").st_mode)[-3:], "600")
+        if os.name != "nt":  # Windows ACL 由 test_win_platform.py 独立核验。
+            self.assertEqual(oct(os.stat(core.data_dir() / "token").st_mode)[-3:], "600")
+
+    def test_shutdown_checks_identity_and_waits_for_writes(self):
+        # 另开临时服务，不能关掉本组其他用例共用的那个。
+        with srv.Server(("127.0.0.1", 0), srv.Handler) as httpd, patch.object(srv, "PORT", httpd.server_port):
+            runner = threading.Thread(target=httpd.serve_forever, args=(.02,), daemon=True)
+            runner.start()
+            origin = {"Origin": f"http://127.0.0.1:{srv.PORT}"}
+            endpoint = "/api/shutdown"
+            try:
+                for kwargs in (dict(token=False, headers=origin), dict(headers={"Origin":"http://evil.com"}),
+                               dict(host="evil.com", headers=origin), dict(headers={}),
+                               dict(headers={**origin, "X-Mdnote-Token":"wrong"}, token=False)):
+                    self.assertEqual(self.j("POST", endpoint, {}, **kwargs)[0], 403)
+                self.assertEqual(self.j("GET", endpoint)[0], 404)
+                self.assertEqual(self.j("GET", "/api/ping")[0], 200)
+                result = []
+                with core.WLOCK:
+                    caller = threading.Thread(target=lambda: result.append(self.j("POST", endpoint, {}, headers=origin)))
+                    caller.start()
+                    caller.join(.15)
+                    self.assertTrue(caller.is_alive())
+                    self.assertTrue(runner.is_alive())
+                caller.join(3)
+                self.assertEqual(result, [(200, {"ok":True})])
+                runner.join(3)
+                self.assertFalse(runner.is_alive())
+            finally:
+                httpd.shutdown()
+                runner.join(3)
 
     def test_images_only_if_referenced(self):
         (self.dir / "secret.png").write_bytes(PNG)

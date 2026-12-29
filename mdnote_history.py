@@ -11,14 +11,17 @@ from mdnote_lookups import (
 UNDO: dict[str, list[dict]] = {}          # 每个文件最近的改动，新的在后；只在内存里
 
 
-def remember(d: Doc, old: str, new: str, label: str, acc: str | None, event: str | None = None, back: list = (), still: set = frozenset()) -> None:
+def remember(d: Doc, old: str, new: str, label: str, acc: str | None, event: str | None = None,
+             back: list = (), still: set = frozenset(), *, isolate: bool = False) -> None:
     """记下一次改动，好让用户撤销。acc / acc2 是改动前后用户认可的版本。back：跟着挪了位置的批注和「查过」，撤销时放回去；still：动过的那几段上没有挪动的「查过」，撤销时也不动。"""
     s = UNDO.setdefault(d.id, [])
     gone = {p["id"] for p in split(old) if p["id"]} - {p["id"] for p in split(new)}
     if gone:                                                   # 删掉的编号记在本机，重启以后也不再用
         f = d.home / "used.json"
         core.write_json(f, sorted(gone | set(core.read_json(f, []))))
-    s.append({"id": core.new_id("u"), "old": old, "new": new, "label": label, "event": event, "acc": acc, "acc2": None if acc is None else d.accepted(), "back": list(back), "still": set(still)})
+    s.append({"id": core.new_id("u"), "old": old, "new": new, "label": label, "event": event,
+              "acc": acc, "acc2": None if acc is None else d.accepted(), "back": list(back),
+              "still": set(still), "isolate": bool(isolate)})
     del s[:-20]
 
 
@@ -103,24 +106,35 @@ def carry(base: str, a: str, b: str) -> str | None:
     return text
 
 
-def follow(d: Doc, st: dict, old: list[dict], new: list[dict], moved: dict | None = None, now: set | None = None, skip: set = frozenset()) -> list[str]:
+def follow(d: Doc, st: dict, old: list[dict], new: list[dict], moved: dict | None = None, now: set | None = None,
+           skip: set = frozenset(), *, isolate: bool = False) -> list[str]:
     """正文改过以后，让批注跟着走，并记下新的位置。返回挪动了哪几条。old / new 是改动前后的那几段，now 是现在全文有哪些段。"""
     out = []
     okeys, moved, now = {p["key"]: p for p in old}, dict(moved or {}), now or set()
     shown = {p["key"]: p for p in st["parts"]}
-    if new and old and index(new, old[0]["key"]) < 0:
+    if not isolate and new and old and index(new, old[0]["key"]) < 0:
         moved[old[0]["key"]] = new[0]["key"]
     nkeys = {p["key"] for p in new}
+    retired = okeys.keys() - nkeys if isolate else set()
+    for k in retired:
+        moved[k] = k + "  （已移除）"
     for k in okeys:                                            # 删掉的那段，名字被后面同名的一段接走了：批注不能跟着跑到别人那里
         if k not in nkeys and k not in moved and k in now:
             moved[k] = f"{k}  （已删除）"
     for x in st["comments"] + st["hidden"] + [s for s in st["suggestions"] if s["state"] == "open"]:
-        if x["id"] not in skip and x["unit"] in moved and (x["unit"] not in okeys or not x.get("anchor") or x["unit"] not in nkeys):
-            out.append({"id": core.new_id("n"), "at": core.now(), "by": "tool", "t": "anchor", "to": x["id"],
-                        "unit": moved[x["unit"]], "anchor": x.get("anchor")})
+        source = x["unit"]
+        if isolate and source not in retired and (x.get("pos") or {}).get("unit") in retired:
+            source = x["pos"]["unit"]
+        if x["id"] not in skip and source in moved and (source not in okeys or not x.get("anchor") or source not in nkeys):
+            event = {"id": core.new_id("n"), "at": core.now(), "by": "tool", "t": "anchor", "to": x["id"],
+                     "unit": moved[source], "anchor": x.get("anchor")}
+            if source in retired and event["anchor"]:
+                # place 还会全稿找相同选文。保留原选文供核对，撤销用 back 恢复完整锚点。
+                event.update(was=x.get("was") or event["anchor"]["quote"], anchor=None)
+            out.append(event)
     for c in st["comments"] + st["hidden"]:
         pos = c["pos"]
-        if c["id"] in skip or pos.get("unit") not in okeys or not c["anchor"]:
+        if c["id"] in skip or c["unit"] in retired or pos.get("unit") not in okeys or not c["anchor"]:
             continue
         if shown[pos["unit"]].get("locked") or shown[pos["unit"]]["hash"] != okeys[pos["unit"]]["hash"]:
             continue                                           # 页面上显示的不是磁盘上这一版，位置不能套过去
@@ -128,13 +142,25 @@ def follow(d: Doc, st: dict, old: list[dict], new: list[dict], moved: dict | Non
         n = new[index(new, pos["unit"])] if index(new, pos["unit"]) >= 0 else None
         a = make_anchor(o, pos["s"], pos["e"], c["anchor"].get("view")) if "s" in pos else c["anchor"]
         best = None
-        for p in ([n] if n else []) + [p for p in new if p is not n]:
+        for p in ([n] if n else []) + ([] if isolate else [p for p in new if p is not n]):
             s, x, y = locate(p["raw"], a)
             if s == "ok":
                 best = (p, x, y, False)
                 break
+        # 仅标题变了，整段正文逐字未动。标题后的短选区可能没有四个相邻字，
+        # 此时可按完全相同的正文计算位置，不依赖新标题的长度。
+        if not best and len(old) == len(new) == 1 and old[0]["level"] == new[0]["level"] and old[0]["level"]:
+            head, _, body = o.partition("\n")
+            other, _, same = new[0]["raw"].partition("\n")
+            if body == same and pos.get("s", -1) > len(head):
+                delta = len(other) - len(head)
+                best = (new[0], pos["s"] + delta, pos["e"] + delta, False)
         if not best and n and "s" in pos:
             raw = n["raw"]
+            # 删除重复选文时，另一份也可能正好压在相同的开头或末尾。
+            # 定位已经存疑，不能再按公共前后缀把它写成永久的新位置。
+            if a["quote"] in raw and (len(a["quote"]) >= 8 or o.count(a["quote"]) > 1):
+                continue
             l = core._common_prefix(o, raw)
             r = min(core._common_suffix(o, raw), len(o) - l, len(raw) - l)
             if pos["e"] <= l:

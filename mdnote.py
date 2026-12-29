@@ -11,10 +11,11 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
-import subprocess
+import subprocess  # 保留旧的本机启动测试替身
 import sys
 import time
 import urllib.error
@@ -25,11 +26,13 @@ if sys.version_info < (3, 9):
     sys.exit("mdnote：需要 Python 3.9 或更新的版本，现在这个是 " + sys.version.split()[0])
 sys.path.insert(0, str(Path(__file__).resolve().parent))      # 认真实路径：装好的命令是个链接，正在运行的服务一直用它启动时的那一份
 import mdnote_core as core  # noqa: E402
+import mdnote_platform as platform  # noqa: E402
 import mdnote_ops as ops  # noqa: E402
 from mdnote_core import AGENTS, LABELS, Doc, NoteError  # noqa: E402
 
 SCRIPT = Path(__file__).resolve()
-APP = Path(os.environ.get("MDNOTE_APP") or "/Applications/MD 批注.app")      # MDNOTE_APP：测试和排练时指到另一份应用
+APP_PATH = os.environ.get("MDNOTE_APP") or getattr(platform.backend, "APP_PATH", None)
+APP = Path(APP_PATH) if APP_PATH else None
 WHO = {"user": "用户", "claude": "Claude", "codex": "Codex", "gemini": "Gemini", "tool": "工具"}
 
 
@@ -46,6 +49,8 @@ def ping(port: int, timeout: float = 0.6) -> dict | None:
 
 def app_info() -> dict:
     """装着的应用的 Info.plist。应用不在、只拷了半截、里面的文件读不懂：都当作没装，给一个空的。"""
+    if not APP:
+        return {}
     import plistlib
     try:
         with open(APP / "Contents/Info.plist", "rb") as f:
@@ -78,15 +83,13 @@ def start() -> int:
         return port
     port = usual_port()
     logf = core.ensure_dir(core.data_dir()) / "server.log"
-    if APP.exists() and port == app_port() and not os.environ.get("MDNOTE_DATA"):
+    if APP and APP.exists() and port == app_port() and not os.environ.get("MDNOTE_DATA"):
         # 交给「MD 批注」启动：读桌面文件的权限记在它名下，只需要允许一次。
         # 带上 /api/ping 这个地址：应用已经开着时，--quiet 传不进去，系统会当成又点了一次图标、把窗口摆出来；
         # 交一个地址过去就不会。新的应用认得这个地址是「只把服务起起来」；1.2 的应用不认地址，也只是起服务
-        subprocess.run(["open", "-g", "-a", str(APP), f"http://127.0.0.1:{port}/api/ping", "--args", "--quiet"], check=False)
+        platform.open_url(f"http://127.0.0.1:{port}/api/ping", APP, quiet=True)
     else:
-        with open(logf, "ab") as f:
-            subprocess.Popen([sys.executable, str(SCRIPT), "serve", "--port", str(port)], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
-                             start_new_session=True, cwd=str(Path.home()))
+        platform.spawn_daemon([sys.executable, str(SCRIPT), "serve", "--port", str(port)], logf, Path.home())
     for _ in range(80):
         time.sleep(0.1)
         if ping(port, 0.3):
@@ -112,18 +115,42 @@ def cmd_open(a) -> int:
     if not a.no_browser and not os.environ.get("MDNOTE_OPEN_DRYRUN"):
         app = None if a.browser else window_app(port)
         # 交给应用的窗口（应用里设了「总是在浏览器里打开」时，它自己转给浏览器）；没装应用、或者交不过去，就用默认浏览器
-        if not app or subprocess.run(["open", "-a", str(app), url], check=False).returncode:
-            subprocess.run(["open", url], check=False)
+        platform.open_url(url, app)
     print(url)
     return 0
 
 
+def shutdown(port, token_path):
+    """直接连接本机，不跟随重定向。只有旧服务缺少接口时才退回平台停服。"""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        headers = {"Origin": f"http://127.0.0.1:{port}", "X-Mdnote-Token": token_path.read_text().strip(),
+                   "Content-Type": "application/json"}
+        conn.request("POST", "/api/shutdown", b"{}", headers)
+        response = conn.getresponse()
+        if response.status in (404, 405, 501):
+            return False
+        if response.status != 200 or json.load(response) != {"ok": True}:
+            raise NoteError("服务未确认停止，请核对本机服务和口令")
+        return True
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise NoteError("没有收到服务的确认，请核对运行状态") from exc
+    finally:
+        conn.close()
+
+
 def cmd_stop(a) -> int:
-    info = core.read_json(core.data_dir() / "server.json", {})
-    if not (info.get("pid") and ping(info.get("port", 0))):
+    directory = core.data_dir()
+    info = core.read_json(directory / "server.json", {})
+    pid, port = info.get("pid"), info.get("port")
+    if type(pid) is not int or pid <= 1 or type(port) is not int or not 0 < port < 65536 or not ping(port):
         print("没有在运行")
         return 0
-    os.kill(info["pid"], 15)
+    if not shutdown(port, directory / "token"):
+        live = ping(port)
+        if not live or live.get("started_at") != info.get("started_at") or core.read_json(directory / "server.json", {}) != info:
+            raise NoteError("服务已经变化，请核对后重试")
+        platform.stop_server(port, pid, directory / "token")
     for _ in range(50):
         time.sleep(0.1)
         if not ping(info["port"], 0.2):
@@ -391,7 +418,12 @@ def cmd_labels(a) -> int:
 
 
 def cmd_check(a) -> int:
-    out = ops.check(Doc(a.file))
+    d = Doc(a.file)
+    if a.round_two:
+        out, info = ops.check_round_document(d)
+        print("\n".join(info))
+    else:
+        out = ops.check(d)
     print("\n".join(out) if out else "没有发现格式问题")
     return 1 if out else 0
 
@@ -446,6 +478,40 @@ def cmd_practice(a):
     return 0
 
 
+def cmd_retest(a):
+    d = Doc(a.file)
+    action = a.cmd[len("retest-"):]
+    if action in ("add", "verify"):
+        try:
+            payload = json.loads(stdin_text("复测记录"))
+        except (ValueError, RecursionError):
+            raise NoteError("请输入一份有效的 JSON 复测记录")
+        eid = ops.retest.record(d, action, payload, me(a))
+        print(json.dumps({"id": eid}))
+        return 0
+    data = ops.retest.report(ops.load(d), local=action == "list")
+    if action == "export":
+        raw, meta = ops.retest.handoff(d, data, a.output)
+        if a.json:
+            print(json.dumps(meta, ensure_ascii=False))
+        elif a.output:
+            print(meta["path"])
+        else:
+            sys.stdout.buffer.write(raw)
+    elif a.json:
+        if not a.all:
+            data["demands"] = [x for x in data["demands"] if x["status"] == "open"]
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        print(ops.retest.overview(data, a.all)[0])
+        print("\n已登记的题源与小问")
+        labels = {"pending": "待核实", "wrong": "出错", "assisted": "接受提示", "correct": "独立正确",
+                  "manual": "手动加入", "stuck": "无法起步"}
+        for row in data["progress"]:
+            print(row["unit"], ops.retest.target_text(row), labels[row["result"]])
+    return 0
+
+
 def notify(d):
     """写入已经完成。仅通知已有的本机服务，失败留给文件检查。"""
     try:
@@ -463,6 +529,10 @@ def notify(d):
 
 
 def main(argv=None) -> int:
+    if os.name == "nt":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     data = os.environ.get("MDNOTE_DATA")
     if data and not os.path.isabs(data):                           # 写成相对路径的先补成完整的：服务在家目录里启动，不然它用的就是另一个文件夹
         os.environ["MDNOTE_DATA"] = os.path.abspath(data)
@@ -488,6 +558,14 @@ def main(argv=None) -> int:
     q.add_argument("--include", action="append", help="已核对的事件编号，每条写一次")
     q = cmd("r2-stats", cmd_practice, "查询本轮统计和原始记录")
     q.add_argument("--json", action="store_true")
+    q = cmd("retest-list", cmd_retest, "查看待复测、待核实和已登记的小问")
+    q.add_argument("--all", action="store_true", help="包括已解除和已撤回的需求")
+    q.add_argument("--json", action="store_true")
+    cmd("retest-add", cmd_retest, "从标准输入登记复测或更新前置条件", by=True)
+    cmd("retest-verify", cmd_retest, "从标准输入核验复测或更正核验", by=True)
+    q = cmd("retest-export", cmd_retest, "导出带结构化记录的复测清单，默认写到标准输出")
+    q.add_argument("-o", "--output", help="独立转交文件的路径")
+    q.add_argument("--json", action="store_true", help="只在终端输出导出摘要")
     q = cmd("open", cmd_open, "打开页面（可带一个 MD 文件）：装了「MD 批注」应用就在它的窗口里，没装就用默认浏览器", file=False)
     q.add_argument("file", nargs="?")
     q.add_argument("--browser", action="store_true", help="这一次用默认浏览器打开")
@@ -528,7 +606,7 @@ def main(argv=None) -> int:
     q.add_argument("--row", help="公式表里的一行：写这一行里独有的几个字")
     q.add_argument("--why", required=True)
     cmd("labels", cmd_labels, "数一数：每个标签有几条、几行，每个模块和题型里各有几条（只读）").add_argument("--json", action="store_true", help="用 JSON 说，连每一行算哪个标签一起")
-    cmd("check", cmd_check, "检查格式")
+    cmd("check", cmd_check, "检查格式").add_argument("--round-two", action="store_true", help="另按二轮初稿模板核对分块、知识点和题解")
     q = cmd("moved", cmd_moved, "文件搬走或改名以后，把本机以前的记录（认可的版本、旧版本、草稿）接到新位置；什么都不删", file=False)
     q.add_argument("old", metavar="旧路径", help="原来的 .md 文件在哪里（现在已经不在那里了）")
     q.add_argument("new", metavar="新路径", help="现在的 .md 文件")
@@ -552,7 +630,7 @@ def main(argv=None) -> int:
     try:
         result = a.f(a)
         if result == 0 and a.cmd in ("r2-start", "r2-attempt", "r2-correct", "r2-close", "reply", "short",
-                                     "add", "example", "suggest", "label", "delete"):
+                                     "retest-add", "retest-verify", "add", "example", "suggest", "label", "delete"):
             notify(Doc(a.file))
         return result
     except NoteError as e:

@@ -54,6 +54,122 @@ final class T: NSObject, WKNavigationDelegate {
         if await js("return document.activeElement.value") as? String != t { _ = await js("document.execCommand('insertText',false,\(q(t)))") }
         await click(30, 600); await nap(450)
     }
+    func reader(_ url: String) async {
+        _ = await js("await __mdnote.open(new URL(\(q(url))).searchParams.get('f'))")
+        await nap(350)
+        check("新版只显示两块与独立附录入口", await js("""
+          return document.querySelector('.block-count')?.innerText==='第 1 / 2 块' &&
+            document.querySelectorAll('#toc [data-special]').length===2 && !document.querySelector('.chip')
+          """) as? Bool == true)
+        _ = await js("document.querySelector('[data-special=combined]')?.click()")
+        await nap(200)
+        check("无解答题保留题干，关系行不混入正文", await js("""
+          const q=document.querySelector('[data-k="Q-e2"] .bd');
+          return !!q?.offsetHeight && q.innerText.includes('through 6') && !q.innerText.includes('主知识点')
+          """) as? Bool == true)
+        _ = await js("document.querySelector('.region-head button')?.click()")
+        await nap(200)
+        check("返回原块与中文公式偏移", await js("""
+          const k='A1-01', e=document.querySelector('[data-k="A1-01"] .tex');
+          return !!e?.offsetHeight && __mdnote.S.doc.parts.find(p=>p.key===k).raw.slice(+e.dataset.s,+e.dataset.e)==='$s$'
+          """) as? Bool == true)
+        check("并排复用原题，解答保持收起", await js("""
+          const q=document.querySelector('[data-k="A1-01e1"]')
+          document.querySelector('[data-k="A1-01"] .split-open')?.click()
+          return !!q && q===document.querySelector('.split-right > .pt') &&
+            !!q.querySelector('[data-kind=answer] > .in[hidden]') && document.querySelector('#toc').hidden
+          """) as? Bool == true)
+        check("附录在原题上方预览，浮窗沿用同一张表", await js("""
+          document.querySelector('.split-left a[data-href="#APP-a1"]')?.click()
+          const table=document.querySelector('#peek.docked table')
+          document.querySelector('#peek .peek-switch')?.click()
+          return !!table && table===document.querySelector('#peek.floating table') &&
+            !!document.querySelector('.split-right > [data-k="A1-01e1"]')
+          """) as? Bool == true)
+        check("退出后原题归位，块号不变", await js("""
+          document.querySelector('.peek-close')?.click()
+          document.querySelector('.split-exit')?.click()
+          return !document.querySelector('.split-view,#peek') &&
+            document.querySelectorAll('[data-k="A1-01"] [data-k="A1-01e1"]').length===1 &&
+            document.querySelector('.block-count')?.innerText==='第 1 / 2 块'
+          """) as? Bool == true)
+        check("对照原文、组字回车不提交、取消不改稿", await js("""
+          const $=s=>document.querySelector(s), state=__mdnote.S
+          window.beforeEdit=state.doc.structure.snapshot
+          $('#bar .edb').click()
+          $('[data-k="A1-01e1"] .m-edit').click()
+          const t=$('#maintain textarea')
+          t.value='Move left by $2$.'
+          t.dispatchEvent(new Event('input',{bubbles:true}))
+          const e=new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true,cancelable:true})
+          Object.defineProperty(e,'keyCode',{value:229})
+          t.dispatchEvent(e)
+          await new Promise(r=>setTimeout(r,200))
+          const kept=$('#maintain .m-source')?.innerText.includes('Start at 3') && !!$('.m-preview .katex')
+          $('.m-cancel')?.click()
+          return kept && !$('#maintain') && beforeEdit===state.doc.structure.snapshot
+          """) as? Bool == true)
+        check("局部对照保存和撤销恢复原文", await js("""
+          const $=s=>document.querySelector(s), pause=()=>new Promise(r=>setTimeout(r,60))
+          const root=$('[data-k="A1-01e1"] > .in > .bd'), w=document.createTreeWalker(root,4)
+          let t
+          while((t=w.nextNode())&&!t.data.includes('move two')){}
+          const i=t.data.indexOf('move two'), r=document.createRange()
+          r.setStart(t,i);r.setEnd(t,i+8)
+          getSelection().removeAllRanges();getSelection().addRange(r)
+          root.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,clientX:r.getBoundingClientRect().left}))
+          await pause()
+          ;[...document.querySelectorAll('#pop button')].find(x=>x.textContent==='局部编辑')?.click()
+          if($('#maintain mark')?.textContent!=='move two')return false
+          $('#maintain textarea').value='move exactly two'
+          $('.m-save').click()
+          for(let i=0;i<50 && $('#maintain');i++)await pause()
+          if(!root.innerText.includes('move exactly two'))return false
+          $('#toast [data-u] button').click()
+          for(let i=0;i<50 && beforeEdit!==__mdnote.S.doc.structure.snapshot;i++)await pause()
+          return beforeEdit===__mdnote.S.doc.structure.snapshot
+          """) as? Bool == true)
+        check("被引用的知识点不能直接删除", await js("""
+          document.querySelector('[data-k="A1-01"] > .hd .m-more').click()
+          const items=[...document.querySelectorAll('.menu button')]
+          items.find(x=>x.textContent.startsWith('删除'))?.click()
+          const blocked=document.querySelector('.m-save')?.disabled && document.querySelector('.m-refs')?.innerText.includes('Q-e1')
+          document.querySelector('.m-cancel')?.click()
+          return blocked && beforeEdit===__mdnote.S.doc.structure.snapshot
+          """) as? Bool == true)
+        check("收录整卡，解答继承，方法独立", await js("""
+          const $=s=>document.querySelector(s), state=__mdnote.S
+          $('#bar .edb').click()
+          $('#collect-toggle')?.click()
+          $('[data-brush=skip]')?.click()
+          $('[data-k="A1-01"] > .hd .collect-badge')?.click()
+          for(let i=0;i<50 && !state.doc.collect?.totals.skip;i++)await new Promise(r=>setTimeout(r,60))
+          const cards=state.doc.collect.cards
+          return cards['A1-01e1/解答'].effective==='skip' &&
+            cards[state.doc.structure.by_id['A1-m1']].effective==='none'
+          """) as? Bool == true)
+        check("只收公式，保留父卡与原块号", await js("""
+          const $=s=>document.querySelector(s), state=__mdnote.S
+          $('[data-brush=must]').click()
+          const t=[...document.querySelectorAll('[data-k="A1-01"] .tex')].find(x=>x.dataset.t==='s+d')
+          const r=document.createRange()
+          r.selectNodeContents(t);getSelection().removeAllRanges();getSelection().addRange(r)
+          t.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,clientX:r.getBoundingClientRect().left}))
+          for(let i=0;i<30 && !$('#collect-pick');i++)await new Promise(r=>setTimeout(r,50))
+          $('#collect-pick')?.click()
+          for(let i=0;i<50 && !state.doc.collect.spans.length;i++)await new Promise(r=>setTimeout(r,60))
+          $('[data-collect-filter=must]').click()
+          return state.doc.collect.spans[0]?.quote==='$s+d$' && t.classList.contains('collect-hit') &&
+            !!$('[data-k="A1-01"].collect-dim') && !$('.pt[data-k="A1-02"]').offsetHeight &&
+            $('.block-count').innerText==='第 1 / 2 块' && $('.block-nav .next').disabled
+          """) as? Bool == true)
+        check("退出收录恢复原文与正常翻块", await js("""
+          document.querySelector('#collect-toggle')?.click()
+          return !document.querySelector('.collect-badge,.collect-out,.collect-dim') &&
+            !document.querySelector('.block-nav .next').disabled && beforeEdit===__mdnote.S.doc.structure.snapshot
+          """) as? Bool == true)
+        check("新版阅读没有脚本错误", (await js("return __e") as? [String] ?? ["?"]).isEmpty)
+    }
     func run() async {
         for _ in 0..<60 { await nap(150); if await js("await document.fonts.ready;const i=document.querySelector('figure.tikz img');return !!(i&&i.complete&&i.naturalWidth)") as? Bool == true { break } }
         await nap(400)
@@ -149,6 +265,7 @@ final class T: NSObject, WKNavigationDelegate {
               "到最前面 \(app.came) 次（另有 \(app.asked) 次想去，没有照办），冒出来的窗口 \(app.stray)")
         _ = await js("scrollTo(0,0)"); await nap(900)
         if let i = try? await v.takeSnapshot(configuration: nil), let t = i.tiffRepresentation, let r = NSBitmapImageRep(data: t) { try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: shot)) }
+        if CommandLine.arguments.count > 3 { await reader(CommandLine.arguments[3]) }
         print("Safari 引擎：\(ok) 项通过，\(bad) 项不对"); exit(bad == 0 ? 0 : 1)
     }
     func webView(_ v: WKWebView, didFinish n: WKNavigation!) { Task { @MainActor in await run() } }

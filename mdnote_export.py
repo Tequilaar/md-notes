@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 import mdnote_core as core
+import mdnote_platform as platform
 import mdnote_ops as ops
 import mdnote_output as output
 import mdnote_tikz as tikz
@@ -37,10 +38,8 @@ from mdnote_markup import HTML_OK, SVG_OK, css_ok, style_ok, svg_value
 from mdnote_output import GEN
 
 STATIC = Path(__file__).resolve().parent / "static"
-JSC = ("/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc",
-       "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc",
-       "/System/Library/Frameworks/JavaScriptCore.framework/Helpers/jsc")
-CHROME = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+JSC = platform.JSC
+CHROME = getattr(platform.backend, "CHROME", ())
 IMG_MAX = 25 * 1024 * 1024
 TOTAL_MAX = 200 * 1024 * 1024                                   # 一次导出里，图片和图一共能占多大：同一张用了几次就算几次
 SVG_SECONDS = 60                                               # 一次导出里，检查 SVG 图片一共能花多久
@@ -84,13 +83,9 @@ def options(o: dict) -> dict:
 
 def engine(use: str = "") -> tuple[str, str]:
     """用哪个程序跑 render.js：PATH 里有 node 就用它，没有就用系统自带的 jsc。use 指定其中一个（测试用）。"""
-    node = shutil.which("node") if use != "jsc" else None
-    if node:
-        return "node", node
-    if use != "node":
-        for j in JSC:
-            if os.access(j, os.X_OK):
-                return "jsc", j
+    chosen = platform.find_js_engine(use, jsc=JSC)
+    if chosen:
+        return chosen
     raise NoteError("这台 Mac 上没有 node，也没找到系统自带的 jsc，排不了版，所以没法导出", 501)
 
 
@@ -221,8 +216,8 @@ def image(folder: Path, rel: str, seconds: float = SVG_SECONDS) -> tuple[str, bo
     ext = ops.sniff(data)
     if ext == ".heic":                                         # 别的浏览器不认 HEIC，转成 JPEG
         with tempfile.TemporaryDirectory(prefix="mdnote-export-") as t:
-            r = subprocess.run(["/usr/bin/sips", "-s", "format", "jpeg", str(p), "--out", t + "/a.jpg"], capture_output=True, timeout=60)
-            if r.returncode or not Path(t, "a.jpg").exists():
+            convert = getattr(platform.backend, "heic_jpeg", None)
+            if not convert or not convert(p, Path(t, "a.jpg")) or not Path(t, "a.jpg").exists():
                 raise NoteError("HEIC 转换失败")
             data, ext = Path(t, "a.jpg").read_bytes(), ".jpg"
     if ext:
@@ -341,11 +336,7 @@ def build(d: Doc, o: dict, when: dt.datetime | None = None, use: str = "") -> di
 
 
 def chrome() -> str | None:
-    for c in ([os.environ["MDNOTE_CHROME"]] if os.environ.get("MDNOTE_CHROME") is not None else CHROME):      # MDNOTE_CHROME：测试用
-        c = os.path.expanduser(c)
-        if c and os.access(c, os.X_OK):
-            return c
-    return None
+    return platform.find_pdf_browser()
 
 
 def to_pdf(page: str) -> bytes:
@@ -428,5 +419,5 @@ def reveal(name, peer: str = "127.0.0.1") -> dict:
         raise NoteError("导出文件夹里没有这个文件", 404)
     dry = bool(os.environ.get("MDNOTE_OPEN_DRYRUN"))          # 测试时不真的打开访达
     if not dry:
-        subprocess.Popen(["open", "-R", str(p)])
+        platform.reveal_path(p)
     return {"path": str(p), "dry": dry}

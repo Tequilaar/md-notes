@@ -91,6 +91,37 @@ ok(/data-s="0" data-e="7"/.test(R.part('![a][b] x\n\n[b]: images/a.png\n', { ref
   ok(R.tikzPre([{ raw: '```tikz preamble\n\\usetikzlibrary{x}\n```\n' }, { raw: '~~~tikz preamble\nB\n~~~\n' }]) === '\\usetikzlibrary{x}\nB' && Object.keys(R.refsOf([{ raw: '[a]: https://example.org\n' }])).length === 1, '全文的 tikz 前言和引用式链接');
 }
 
+/* v2 使用服务给出的对象种类和码点范围。测试不读写真实文件。 */
+{
+  const raw = '### Q-e2 🛠 Return\n\n起点🎯 $x_1$。\n\n$$\ny_2\n$$\n\n- 主知识点：A1-01\n- 关联：B1-01\n';
+  const base = 130, pos = s => base + R.toCP(raw, raw.indexOf(s));
+  const obj = {id:'Q-e2',kind:'synthesis',valid:true,range:[base,base+[...raw].length],
+    prompt_range:[pos('起点'),pos('\n\n- 主知识点')], meta_range:[pos('- 主知识点'),base+[...raw].length-1]};
+  const a = verify(raw, {level:3,object:obj}, 'v2 综合题');
+  ok(!a.body.includes('主知识点') && !a.body.includes('B1-01') && a.body.includes('起点'), '只隐藏关系尾行');
+  ok(a.body.includes('data-s="'+raw.indexOf('$x_1$')+'"') && a.body.includes('data-s="'+raw.indexOf('$$')+'"'), '行内和块级公式在原文中的位置');
+  for(const meta_range of [null,[1,3],[base+50,base+999],[base+4,base+1]]) {
+    ok(R.part(raw,{level:3,object:{...obj,meta_range}}).body.includes('主知识点'),'坏范围不隐藏 '+meta_range);
+  }
+  const span = R.readSpan?.(raw,obj,obj.prompt_range);
+  ok(span && raw.slice(...span)==='起点🎯 $x_1$。\n\n$$\ny_2\n$$', '题干按码点换算');
+  ok(!R.readSpan?.(raw,obj,[base,base+999]), '超界切片拒绝截断');
+  const ps = [['point','A1-01','A1-01 位移',4],['single','A1-01e1','A1-01e1 Move',5],
+    ['answer','a','解答',6],['attempt','b','我的做法',6],['method','A1-01/A1-m1 方法','A1-m1 方法',5],
+    ['synthesis','Q-e2','Q-e2 Return',3],['entry','附录/APP-a1 表','APP-a1 表',3]].map(([kind,key,title,level])=>({kind,key,title,level}));
+  const by_key = Object.fromEntries(ps.map(p=>[p.key,{kind:p.kind,valid:true,id:p.title.split(' ')[0]}]));
+  const view = {schema:'v2',by_key,by_id:{'A1-m1':ps[4].key,'APP-a1':ps[6].key},duplicates:['A1-01']};
+  const roles = R.cardRoles(ps,false,R.nest(ps,false),view);
+  ok(roles.get('A1-01e1').badge==='例题' && R.readingName(ps[1],roles)==='例题 · A1-01e1 Move','题卡和查找称例题');
+  ok(roles.get('Q-e2').badge==='综合题','综合题不改名');
+  for(const p of ps) ok(roles.get(p.key)?.kind === p.kind, '明确角色 '+p.kind);
+  const names = R.toc(ps,false,view).map(r=>r.p.key);
+  ok(names.includes('Q-e2') && names.includes('A1-01e1') && !names.includes('a') && !names.includes('b'),'目录只收题目');
+  for(const id of ['A1-m1','APP-a1']) ok(R.target(ps,id,view)?.key===view.by_id[id], '编号跳转 '+id);
+  for(const id of ['A1-01','a1-m1','A1-m1 方法','__proto__']) ok(!R.target(ps,id,view),'不猜测 '+id);
+  ok(R.target(ps,'A1-m1 方法')===ps[4], '旧稿仍可按标题跳转');
+}
+
 /* 真实笔记（只读）：参数里给文件 */
 const fs = require('fs'), split = t => { const out = []; let cur = '', fence = null; for (const l of t.split(/(?<=\n)/)) { const f = /^[ \t]*(`{3,}|~{3,})(.*)$/m.exec(l); if (fence) { if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null; } else if (f) fence = f[1]; else if (/^ {0,3}#{1,6}[ \t]/.test(l)) { out.push(cur); cur = ''; } cur += l; } out.push(cur); return out; };
 for (const f of process.argv.slice(2)) {

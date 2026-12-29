@@ -447,7 +447,7 @@ class Install(Base):
         # 不依赖工作区当前是候选还是正式版。覆盖候选升级、转正式及同版重装。
         spec = self.src / "mdnote_core.py"
         base = spec.read_bytes()
-        for i, version in enumerate(("1.4rc1","1.4rc2","1.4rc3","1.4rc4","1.4","1.4")):
+        for i, version in enumerate(("1.4rc1","1.4rc2","1.4rc3","1.4rc4","1.4","1.4","1.4.1","1.4.2rc1")):
             spec.write_bytes(base)
             self.change(version,mark=f"试装{i}")
             rc, out = self.sh()

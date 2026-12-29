@@ -2,6 +2,7 @@ import { esc, LABELS, $, TOKEN, VERSION, RELEASE, bar, notice, stage, docEl, sid
 import { head, notices } from './ui-bar.js';
 import { nodes, draw, here, back, saveAt, resume, reveal } from './ui-reader.js';
 import { resetPractice } from './ui-practice.js';
+import { closeReading } from './ui-split.js';
 import { disarm } from './ui-approval.js';
 import { cards, pick } from './ui-cards.js';
 import { homeOf, orphan, setEdit } from './ui-editor.js';
@@ -101,6 +102,7 @@ async function open(id, first) {
   saveAt();
   try { j = await call('/api/begin', {f: id}); } catch (e) { return n === opening ? broken(id, e) : undefined; }
   if (n !== opening) return;                               /* 等的时候又点了别的文件，或者回了首页：听后点的 */
+  closeReading(false);
   S.ime = false; S.wait = null;                            /* 原来的打字框马上就没了，组到一半的字不会再有「组完了」 */
   clearToasts(); S.lastRemoval = null; S.stay = S.home = S.fold = null;
   S.id = id; S.folds = {}; S.filter = ''; S.shown = null; S.active = null; S.last = null; S.drafts = drafts(j.doc); S.dirty = {}; S.move = null; S.hold = S.at = null; S.doc = j.doc; setEdit(Object.keys(S.drafts).some(k => /^(p|add):/.test(k) && !orphan(k)), true); S.doc = null;
@@ -257,6 +259,7 @@ function updateSignal(text) {
 
 /* ---------------------------------------------------------------- 首页 */
 async function home(extra) {
+  closeReading(false);
   stopWatch(); resetPractice({}); opening++; saveAt(); clearToasts(); S.lastRemoval = null; S.id = null; S.doc = null; S.ime = false; S.wait = null; document.title = 'MD 批注'; head(); toc.hidden = true; S.tocSig = ''; notice.textContent = ''; side.textContent = ''; cards.clear(); nodes.clear(); S.shape = ''; bands.textContent = wires.textContent = '';
   stage.classList.add('solo');
   const pick = btn('打开 MD 文件…', async () => {

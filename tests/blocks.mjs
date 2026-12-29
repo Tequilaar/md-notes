@@ -46,6 +46,20 @@ try {
   await ev("scrollTo(0,document.documentElement.scrollHeight)");
   await sleep(250);
   assert.ok(await ev("document.querySelector('.block-nav .next').getBoundingClientRect().bottom<=innerHeight+1"));
+  // 页底按筛选跳过无关块，但保留整本的顺序和总数。
+  await click('.seg button','待定');
+  assert.match(await ev("document.querySelector('.block-nav .next').innerText"),/B1/);
+  await click('.block-nav .next'); await current('B1');
+  assert.equal(await ev("__mdnote.S.filter"),'待定');
+  assert.equal(await ev("document.querySelector('.block-count').textContent"),'第 3 / 3 块');
+  assert.ok(await ev("document.querySelector('.block-nav .next').disabled"));
+  await click('.block-nav .prev'); await current('A1');
+  await click('.seg button','必抄');
+  assert.ok(await ev("document.querySelector('.block-nav .next').disabled"));
+  assert.ok(await ev("document.querySelector('.block-nav .prev').disabled"));
+  await click('.seg button','全部');
+  await ev("scrollTo(0,document.documentElement.scrollHeight)");
+  await sleep(250);
   const gap = await ev("innerHeight-document.querySelector('#doc').getBoundingClientRect().bottom");
   await b.shot('01-一块到底');
   await click('.block-nav .next');

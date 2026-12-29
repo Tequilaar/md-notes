@@ -21,19 +21,27 @@ from tests.core_fixture import SHEET
 GUIDE = "给AI的说明_MD批注.md"
 MAY_IMPORT = {
     "mdnote_markup": {"mdnote_core"},
-    "mdnote_tikz": {"mdnote_core"},
-    "mdnote_export": {"mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_output", "mdnote_markup"},
-    "mdnote_server": {"mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_export"},
-    "mdnote": {"mdnote_core", "mdnote_ops", "mdnote_server", "mdnote_tikz", "mdnote_export"},
+    "mdnote_tikz": {"mdnote_core", "mdnote_platform"},
+    "mdnote_export": {"mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_output", "mdnote_markup", "mdnote_platform"},
+    "mdnote_server": {"mdnote_core", "mdnote_ops", "mdnote_tikz", "mdnote_export", "mdnote_maintain", "mdnote_platform", "mdnote_collect"},
+    "mdnote": {"mdnote_core", "mdnote_ops", "mdnote_server", "mdnote_tikz", "mdnote_export", "mdnote_platform"},
 }
 LAYER = (
-    ("mdnote_core",), ("mdnote_tables", "mdnote_output"), ("mdnote_lookups", "mdnote_entries"),
+    ("mdnote_platform_posix", "mdnote_platform_win"), ("mdnote_platform",),
+    ("mdnote_anchors",),
+    ("mdnote_core",), ("mdnote_tables", "mdnote_output", "mdnote_structure"),
+    ("mdnote_lookups", "mdnote_entries", "mdnote_guard"),
     ("mdnote_history", "mdnote_threads"), ("mdnote_storage",), ("mdnote_document",),
-    ("mdnote_comments", "mdnote_proposals"), ("mdnote_practice",), ("mdnote_ops",),
+    ("mdnote_comments", "mdnote_proposals"), ("mdnote_practice", "mdnote_collect"), ("mdnote_round_sheet", "mdnote_retest"), ("mdnote_ops",),
+    ("mdnote_maintain",),
 )
 for i, group in enumerate(LAYER):
     for name in group:
+        if name == "mdnote_platform_win" and not (ROOT / (name + ".py")).is_file():
+            continue  # 基线尚无 Windows 实现，加入文件后自动纳入同一检查。
         MAY_IMPORT[name] = {m for lower in LAYER[:i] for m in lower}
+        if name != "mdnote_platform":
+            MAY_IMPORT[name].difference_update(LAYER[0])  # 两端都须经过分发器
 MODULES = tuple(sorted(p.stem for p in ROOT.glob("mdnote*.py")))
 
 
@@ -149,6 +157,34 @@ class Constants(unittest.TestCase):
 
 
 class Imports(unittest.TestCase):
+    def test_windows_backend_receives_shared_errors_and_export_checks(self):
+        import runpy
+        from types import ModuleType
+
+        # 假后端不导入上层模块，只使用分发器传来的异常和核对函数。
+        def unavailable(*args, error, **checks):
+            raise error("暂不可用", 501)
+
+        win = ModuleType("mdnote_platform_win")
+        for name in ("default_data_dir", "canonical_path", "file_state", "is_readonly_locked",
+                     "is_reparse_or_link", "hydrate_cloud", "reveal_path", "open_url", "spawn_daemon",
+                     "find_js_engine", "find_pdf_browser", "display_dir"):
+            setattr(win, name, mock.Mock())
+        calls = {"file_lock": 1, "append_line_locked": 3, "exchange_write": 3, "replace_export": 3,
+                 "pick_md_file": 0, "stop_server": 3, "tikz_sandbox": 2}
+        for name in calls:
+            setattr(win, name, mock.Mock(side_effect=unavailable))
+        with mock.patch.object(sys, "platform", "win32"), mock.patch.dict(sys.modules, {win.__name__: win}):
+            api = runpy.run_path(str(ROOT / "mdnote_platform.py"))
+        self.assertIs(api["backend"], win)
+        for name, count in calls.items():
+            with self.subTest(entry=name):
+                with self.assertRaises(api["NoteError"]) as caught:
+                    api[name](*range(count))
+                self.assertEqual((str(caught.exception), caught.exception.status), ("暂不可用", 501))
+                expected = {k: api[k] for k in ("check", "identity")} if name == "replace_export" else {}
+                getattr(win, name).assert_called_once_with(*range(count), error=api["NoteError"], **expected)
+
     def test_direction(self):
         std = getattr(sys, "stdlib_module_names", None)          # 3.10 起才有；没有就只查自己人之间的方向
         self.assertEqual(set(MODULES), set(MAY_IMPORT))
@@ -171,7 +207,73 @@ class Imports(unittest.TestCase):
             self.assertNotIn(".local/share", read(f), f)
 
 
+class SharedFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = mock.patch.dict(os.environ, MDNOTE_DATA=str(self.root / "records"))
+        env.start()
+        self.addCleanup(env.stop)
+        self.text = "# 方向 🧭\n\n向北。\n"
+        self.original = self.text.replace("\n", "\r\n").encode("utf-8-sig")
+        path = self.root / "example.md"
+        path.write_bytes(self.original)
+        self.d = core.Doc(path)
+
+    def test_new_baseline_is_lf_and_source_keeps_bom_crlf(self):
+        d = self.d
+        self.assertIsNone(d.accepted())
+        d.accept_text("# 方向 🧭\r\n\r向北。\r\n")
+        self.assertEqual(d.acc_path.read_bytes(), self.text.encode("utf-8"))
+        self.assertEqual(d.accepted(), d.read())
+        self.assertEqual(d.path.read_bytes(), self.original)
+        self.assertEqual(d._encode(d.read(), self.original), self.original)
+
+    def test_old_baseline_normalized_only_in_memory(self):
+        d = self.d
+        d.home.mkdir(parents=True)
+        for nl in ("\r\n", "\r"):
+            with self.subTest(newline=nl):
+                old = self.text.replace("\n", nl).encode("utf-8")
+                d.acc_path.write_bytes(old)
+                self.assertEqual(d.accepted(), d.read())
+                self.assertEqual(ops.view(d)["pending"], [])
+                self.assertEqual(d.acc_path.read_bytes(), old)
+                self.assertEqual(d.path.read_bytes(), self.original)
+
+    def test_json_is_lf_even_with_windows_text_defaults(self):
+        def windows_open(path, mode, *, encoding, newline=None):
+            return open(path, mode, encoding=encoding, newline="\r\n" if newline is None else newline)
+
+        dest, obj = self.root / "settings.json", {"方向": ["北🧭", "南"]}
+        with mock.patch.object(core, "open", windows_open, create=True):
+            core.write_json(dest, obj)
+        self.assertEqual(dest.read_bytes(), json.dumps(obj, ensure_ascii=False, indent=1).encode("utf-8"))
+
+
 class Commands(unittest.TestCase):
+    def test_windows_show_writes_utf8_to_pipes_and_accepts_stringio(self):
+        import mdnote
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, MDNOTE_DATA=tmp):
+            path = Path(tmp) / "sample.md"
+            path.write_bytes("# L-01 🧭\n方向\n".encode("utf-8"))
+            # 只替换命令入口看到的平台，保留当前系统的文件路径规则。
+            win = SimpleNamespace(name="nt", path=os.path, environ=os.environ)
+            with mock.patch.object(mdnote, "os", win), mock.patch.object(ops, "KEEP"):
+                with io.TextIOWrapper(io.BytesIO(), encoding="cp1252", write_through=True) as out, \
+                     io.TextIOWrapper(io.BytesIO(), encoding="cp1252", write_through=True) as err, \
+                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(mdnote.main(["show", str(path), "L-01"]), 0)
+                    self.assertIn("🧭", out.buffer.getvalue().decode("utf-8"))
+                    self.assertEqual(mdnote.main(["show", str(path), "L-99"]), 1)
+                    self.assertIn("mdnote：", err.buffer.getvalue().decode("utf-8"))
+                    self.assertEqual((out.errors, err.errors), ("replace", "replace"))
+                with contextlib.redirect_stdout(io.StringIO()) as capture, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(mdnote.main(["show", str(path), "L-01"]), 0)
+                    self.assertIn("🧭", capture.getvalue())
+
     def test_every_command_in_the_guide_exists_and_every_command_is_documented(self):
         have, guide, readme = subcommands(), read(GUIDE), read("README.md")
         self.assertGreaterEqual(len(have), 14)
@@ -275,6 +377,8 @@ class OldReader(unittest.TestCase):
     """现在的代码写下的东西，1.2 版照样读得了：退回上一版要是安全的。"""
 
     def setUp(self):
+        if os.name != "posix":
+            self.skipTest("v1.2–v1.4 历史标签依赖 POSIX fcntl，须在 POSIX 端独立验收")
         self.code = oldreader.old_code()
         if not self.code:
             self.skipTest("没有 git 或没有 v1.2 这个标签")
