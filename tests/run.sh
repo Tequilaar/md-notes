@@ -36,6 +36,7 @@ if [ -z "$NO_BROWSER" ]; then
   go reader-m9 node tests/reader-m9.mjs
   go reader-m10 node tests/reader-m10.mjs
   go reader-m11 node tests/reader-m11.mjs
+  go reader-151 node tests/reader-151.mjs
   go reader-release node tests/reader-release.mjs
   for g in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do go "e2e-$g" node tests/e2e.mjs $g $1; done; fi
 wait "${pids[@]}"

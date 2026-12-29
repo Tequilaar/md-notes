@@ -3,7 +3,7 @@ import { warning } from './ui-structure.js';
 import { practiceMenu } from './ui-practice.js';
 import { decisions } from './ui-approval.js';
 import { esc, LABELS, $, VERSION, GUIDE, bar, notice, toc, WHO, S, h, btn, toast } from './ui-base.js';
-import { undo, call, run, draft, flush, OLD, open, refresh, off, stale, home } from './ui-session.js';
+import { undo, call, run, draft, flush, OLD, open, refresh, off, stale, home, pickFile } from './ui-session.js';
 import { draw, foldAll, goto, showToc, filter, countOn } from './ui-reader.js';
 import { rvFit, rvSync, review, search, searchKey } from './ui-review.js';
 import { row } from './ui-cards.js';
@@ -22,12 +22,17 @@ function waiting() {
     ...d.comments.filter(c => c.status === 'answered').map(c => ({card:c.id})),
     ...d.proposals.map(p => ({proposal:p.id})), ...d.external.map(p => ({external:p.unit})), ...(d.whole ? [{whole:true}] : [])];
 }
+let toolbarKey;
 function head() {
   if (S.masked) return;
   const d = S.doc;
-  if (!d) { bar.hidden = true; rvSync(); return; }      /* 回到首页：下面那条「过标签」也收掉 */
+  if (!d) { toolbarKey = null; bar.hidden = true; rvSync(); return; }      /* 回到首页：下面那条「过标签」也收掉 */
   bar.hidden = false;
+  // 同稿刷新时保留鼠标按住的入口。换稿、切换编辑或退出闭卷仍须重建。
+  const key = JSON.stringify([S.id,d.name,d.dir,S.edit]);
+  if (d.collect && key === toolbarKey && bar.querySelector('#collect-toggle')) return updateHead();
   if (bar.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return updateHead();
+  toolbarKey = key;
   const find = h('input', { type: 'search', placeholder: '查找或跳转', 'aria-label': '查找或跳转', autocomplete: 'off', oninput: e => search(e.target), onfocus: e => search(e.target), onkeydown: searchKey, onblur: () => { if (menuEl && menuEl.dataset.find) closeMenu(); } });
   bar.replaceChildren(
     btn('目录', () => showToc(toc.hidden), 'tocb', { title: '显示或收起左边的目录', 'aria-expanded': String(!toc.hidden), 'aria-controls': 'toc' }),
@@ -39,6 +44,7 @@ function updateHead() {
   if (S.masked) return;
   const d = S.doc, live = $('#live'), n = waiting().length;
   if (!live) return;
+  if (!S.held && $('#sync-state')?.textContent === '有新内容') $('#sync-state').hidden = true;
   rvFit();                                                 /* 先看「过标签」还该不该开着，「过标签」那个按钮才画得对 */
   live.replaceChildren(...[
 
@@ -68,10 +74,20 @@ function next() {
   const target = item.proposal || item.whole ? el : el.querySelectorAll('section')[position];
   target?.scrollIntoView({block:'start'});
 }
-let menuEl = null;
-function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+let menuEl = null, trigger = null;
+export const onMenuButton = target => trigger?.contains(target);
+function closeMenu() {
+  trigger?.setAttribute('aria-expanded','false');
+  trigger = null;
+  menuEl?.remove();
+  menuEl = null;
+}
 function menu(at, items) {
   closeMenu();
+  if (at.matches('#bar button')) {
+    trigger = at;
+    at.setAttribute('aria-expanded','true');
+  }
   menuEl = h('div.menu', { role: 'menu' }, items.filter(Boolean));
   document.body.append(menuEl);
   const r = at.getBoundingClientRect();
@@ -83,11 +99,14 @@ function menu(at, items) {
 }
 const item = (label, fn, small, on) => btn('', () => { closeMenu(); fn(); }, on ? 'on' : '', { role: 'menuitem', html: `<span>${esc(label)}${small ? `<small>${esc(small)}</small>` : ''}</span>` });
 async function fileMenu(at) {
-  const m = menu(at, [item('打开别的 MD 文件…', () => call('/api/open', {}).then(j => j.id && open(j.id), e => toast(e.msg))), item('回到首页', () => { history.pushState(null, '', '/'); home(); }), item('在 Finder 里显示', () => call('/api/reveal', { f: S.id })), item('去工作台', () => { location.href = 'http://127.0.0.1:8790/'; }), h('hr')]);
+  if (trigger === at) return closeMenu();
+  const m = menu(at, [item('打开别的 MD 文件…', pickFile), item('回到首页', () => { history.pushState(null, '', '/'); home(); }), item('在 Finder 里显示', () => call('/api/reveal', { f: S.id })), item('去工作台', () => { location.href = 'http://127.0.0.1:8790/'; }), h('hr')]);
   const { files } = await call('/api/files').catch(() => ({ files: [] }));
+  if (m !== menuEl || !m.isConnected) return;
   m.append(...files.filter(f => f.id !== S.id && f.state === 'ok').slice(0, 8).map(f => item(f.name, () => open(f.id), f.dir)));
 }
 function moreMenu(at) {
+  if (trigger === at) return closeMenu();
   const d = S.doc, solved = d.comments.filter(c => c.status === 'resolved').length;
   menu(at, [
     practiceMenu(d,item), blockMenu(d,item),

@@ -3,6 +3,7 @@ import base64
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -17,6 +18,7 @@ from tests.test_structure_v2 import fixture, parse
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/mdnote-round-two"
+PLANNER = ROOT / "skills/mdnote-retest-planner"
 FIX = ROOT / "tests/fixtures/m7"
 
 
@@ -66,6 +68,50 @@ class Workflow(safety.Isolated):
         self.assertIn(r"\mid", text[slice(*book["by_id"]["APP-a1"]["range"])])
         self.assertFalse(d.log.exists() or d.acc_path.exists())
 
+    def test_first_draft_contract(self):
+        for path in ("SKILL.md", "references/initialize.md", "references/update.md", "references/practice.md"):
+            with self.subTest(path=path):
+                guide = read(SKILL / path)
+                for phrase in ("纯知识骨架", "附录", "独立备查稿", "资料覆盖表", "不预填", "学习结束"):
+                    self.assertIn(phrase, guide)
+        for path in ("initialize.md", "update.md"):
+            guide = read(SKILL / "references" / path)
+            for phrase in ("题号", "小问", "版本", "KaTeX", "$...$", "$$...$$", "未闭合", "普通列表", "短段落"):
+                self.assertIn(phrase, guide)
+
+    def test_skeleton_scores_without_examples(self):
+        text = read(SKILL / "assets/skeleton.md")
+        for guide in (SKILL / "SKILL.md", SKILL / "references/initialize.md"):
+            self.assertIn("assets/skeleton.md", read(guide))
+        self.assertNotRegex(text, r"(?m)^\s*>")
+        d = self.doc(text)
+        book = parse(text)
+        self.assertTrue(book["valid"], book["diagnostics"])
+        self.assertFalse(book["questions"] or book["methods"])
+        self.assertIn("没有发现格式问题", self.cli(d, "check", "--round-two"))
+        self.assertIn("没有发现格式问题", self.cli(d, "check"))
+        self.assertIn("A1-01", self.cli(d, "show"))
+        self.assertIn("APP-a1", self.cli(d, "show"))
+        rid = json.loads(self.cli(d, "r2-start"))["id"]
+        self.record(d, "attempt", dict(round_id=rid, attempt_id="trial", source="move-1@2", mode="closed_book",
+                                       units=[dict(unit="A1-01", result="wrong", parts=["a"])],
+                                       causes=[dict(unit="A1-01", cause_id="sign", parts=["a"])]))
+        state = json.loads(self.cli(d, "r2-stats", "--json"))
+        self.assertEqual((state["size"], state["score"]), (1, 1))
+        self.assertEqual(d.read(), text)
+
+    def test_suggest_cannot_add_question_heading(self):
+        text = fixture("minimal").replace("> - ", "- ")
+        d = self.doc(text)
+        before = safety.snapshot(d)
+        # 用完整的普通列表行。摘取引用块里的半句话会让插入内容继续带上引用前缀。
+        old, = [line for line in text.splitlines() if "向右为正" in line]
+        new = old + "\n\n##### A1-01e2 One step\n\nWhere do you stop?"
+        pair = f"<<<<<<< 原文\n{old}\n=======\n{new}\n>>>>>>> 改成\n"
+        result = self.cli(d, "suggest", "--by", "codex", "A1-01", "--why", "增加例题", data=pair, status=1)
+        self.assertIn("多了或少了标题", result)
+        self.assertEqual(safety.snapshot(d), before)
+
     def test_teaching_contract(self):
         checks = {
             "SKILL.md": ("cheatsheet-v2", "cheatsheet-v1", "references/initialize.md", "references/practice.md",
@@ -91,6 +137,159 @@ class Workflow(safety.Isolated):
                     self.assertFalse("以下初始化与带练流程沿用" in text)
                 self.assertEqual([x for x in phrases if x not in text], [])
         self.assertFalse("format: cheatsheet-v1" in read(SKILL / "references/initialize.md"))
+
+    def test_update_routes(self):
+        entry = read(SKILL / "SKILL.md")
+        self.assertLessEqual(len(entry.splitlines()), 45)
+        routes = entry.split("## 选择当前一步\n")[1].split("\n## ", 1)[0].splitlines()
+        for target, words in (
+            ("update.md#增量补稿", ("未结课", "新讲义", "新练习")),
+            ("update.md#对照旧稿查漏", ("新稿", "旧 MD", "LaTeX")),
+            ("practice.md#复测与转交", ("登记", "解除", "复测转交单")),
+        ):
+            with self.subTest(target=target):
+                rows = [r for r in routes if r.startswith("|") and f"](references/{target})" in r]
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(all(w in rows[0] for w in words), rows)
+                path, anchor = target.split("#")
+                self.assertRegex(read(SKILL / "references" / path), rf"(?m)^#{{1,2}} {anchor}$")
+        interface = read(SKILL / "agents/openai.yaml")
+        for word in ("补稿", "查漏", "复测"):
+            self.assertIn(word, interface)
+        for name in ("README.md", "给AI的说明_MD批注.md"):
+            for path in (SKILL / "references/update.md", PLANNER / "SKILL.md"):
+                with self.subTest(guide=name, link=path.name):
+                    self.assertIn(f"]({path.relative_to(ROOT).as_posix()})", read(ROOT / name))
+
+    def test_update_boundaries(self):
+        path = SKILL / "references/update.md"
+        self.assertTrue(path.is_file())
+        text = read(path)
+        self.assertLessEqual(len(text.splitlines()), 100)
+        self.assertEqual(re.findall(r"^# (.+)$", text, re.M), ["增量补稿", "对照旧稿查漏"])
+        update, compare = text.split("\n# 对照旧稿查漏\n")
+        for phrase in ("mdnote check --round-two", "mdnote show", "最大编号", "顺延", "层级", "纯建稿期",
+                       "未开启二轮", "无批注", "认可版", "隔离", "mdnote check ", "逐字节", "差异", "确认",
+                       "mdnote suggest", "Markdown 草稿", "插入位置", "独立备查稿", "资料覆盖表", "缺失/未发",
+                       "保留卷", "同源答案零读取", "mdnote add", "mdnote example", "mdnote label"):
+            self.assertIn(phrase, update)
+        for phrase in ("cheatsheet-v2", "旧 MD", "LaTeX", "题型", "反例", "术语", "公式", "## 附录",
+                       "易错", "旧稿位置", "差异类型", "建议去向", "故意省略", "本人确认"):
+            self.assertIn(phrase, compare)
+        self.assertEqual(re.findall(r"^(\d+)\. ", compare, re.M), list("12345"))
+
+    def test_incremental_draft_keeps_original_bytes(self):
+        text = read(SKILL / "assets/example.md")
+        original = self.doc(text, begin=False)
+        before = safety.snapshot(original)
+        self.cli(original, "check", "--round-two")
+        self.assertIn("A1-01", self.cli(original, "show"))
+        insert = "#### A1-02 新增条件\n\n只取带圆点的标牌。\n\n"
+        pos = text.index("## B ·")
+        draft = self.doc(text[:pos] + insert + text[pos:], begin=False)
+        self.cli(draft, "check", "--round-two")
+        self.cli(draft, "check")
+        self.assertEqual([p["key"] for p in core.split(draft.read()) if p["id"] == "A1-02"], ["A1-02"])
+        retained = b"".join(p["raw"].encode() for p in core.split(draft.read()) if p["id"] != "A1-02")
+        self.assertEqual(retained, original.path.read_bytes())
+        self.assertEqual(safety.snapshot(original), before)
+        self.assertFalse(draft.log.exists() or draft.acc_path.exists())
+
+    def test_finish_review_and_planner_boundaries(self):
+        guide = read(SKILL / "references/practice.md")
+        finish = guide.split("## 结束整理\n")[1].split("\n## ", 1)[0]
+        for phrase in ("MD 批注 1.5", "局部编辑", "提炼", "复用", "替换", "合并", "隔离", "必抄", "可抄",
+                       "不抄", "不代做收录", "建议再练", "建议考虑抄入小抄", "mdnote suggest", "Markdown 草稿"):
+            self.assertIn(phrase, finish)
+        for file in ("SKILL.md", "agents/openai.yaml"):
+            self.assertTrue((PLANNER / file).is_file())
+        spec = read(PLANNER / "SKILL.md")
+        self.assertLessEqual(len(spec.splitlines()), 80)
+        self.assertTrue(spec.startswith("---\nname: mdnote-retest-planner\n"))
+        self.assertIn("$mdnote-retest-planner", read(PLANNER / "agents/openai.yaml"))
+        for phrase in ("首行", "报错停止", "时间戳", "零新增", "解除后再犯", "先补前置", "先核实",
+                       "closed_book", "open_sheet", "same_source", "variant", "scaffolded",
+                       "resolved", "retracted", "withdrawn", "Deadliner", "日历", "原转交文件", "私人批注"):
+            self.assertIn(phrase, spec)
+
+    def test_planner_fields_match_real_export(self):
+        """以实际导出的两份文件核对字段所在层级、状态变化和同题再犯。"""
+        d = self.doc(read(SKILL / "assets/example.md"))
+        rid = json.loads(self.cli(d, "r2-start"))["id"]
+        target = self.root / "复测转交.md"
+        marker, fence = "<!-- mdnote:retest-handoff:v1 -->", "```json mdnote-retest-v1"
+
+        def send(cmd, **values):
+            payload = json.dumps(dict(round_id=rid, **values))
+            return json.loads(self.cli(d, cmd, "--by", "codex", data=payload))["id"]
+
+        def export():
+            before = safety.snapshot(d)
+            receipt = json.loads(self.cli(d, "retest-export", "-o", str(target), "--json"))
+            raw = read(target)
+            self.assertEqual(raw, self.cli(d, "retest-export"))
+            self.assertEqual(safety.snapshot(d), before)
+            self.assertNotIn("demands", receipt)
+            self.assertEqual(raw.splitlines()[0], marker)
+            self.assertEqual(raw.splitlines().count(fence), 1)
+            data = json.loads(raw.split(fence + "\n")[1].split("\n```")[0])
+            self.assertEqual(data["schema_version"], 1)
+            self.assertEqual(data["round_id"], rid)
+            self.assertEqual(data["handoff_fingerprint"], receipt["handoff_fingerprint"])
+            return data
+
+        a = dict(unit="A1-01", source=dict(id="tray-1", version="1"), parts=["a"], mode="closed_book")
+        send("retest-add", **a, entry_id="one", action="open", trigger="stuck")
+        b = dict(unit="B1-01", parts=["b"])
+        attempt = dict(attempt_id="two", source=dict(id="tray-3", version="1"), mode="open_sheet")
+        bad = send("r2-attempt", **attempt, units=[dict(b, result="wrong")], causes=[dict(b, cause_id="pair")])
+        first = export()
+        prior = {row["unit"]: row for row in first["demands"]}
+        did = prior["A1-01"]["demand_id"]
+        send("retest-verify", **a, verify_id="try", demand_id=did, basis="same_source", result="correct")
+        send("r2-correct", **attempt, units=[dict(b, result="pending")], replaces=bad, causes=[])
+        send("retest-add", **dict(a, mode="open_sheet"), entry_id="again", action="open", trigger="manual",
+             needs_prereq=True, retest_method="scaffolded")
+        latest = export()
+        self.assertEqual(first["doc_ref"], latest["doc_ref"])
+        rows = {r["status"]: r for r in latest["demands"]}
+        self.assertEqual(len(latest["demands"]), 3)
+        self.assertEqual(set(rows), {"resolved", "retracted", "open"})
+        self.assertEqual(rows["resolved"]["demand_id"], did)
+        self.assertNotEqual(prior["A1-01"]["state_hash"], rows["resolved"]["state_hash"])
+        self.assertEqual(rows["retracted"]["demand_id"], prior["B1-01"]["demand_id"])
+        active = rows["open"]
+        self.assertNotEqual(active["demand_id"], did)
+        self.assertEqual(active["recurs_from"], did)
+        self.assertIs(active["needs_prereq"], True)
+        self.assertEqual((active["required_mode"], active["retest_method"]), ("open_sheet", "scaffolded"))
+        goal, = active["uncovered_targets"]
+        self.assertEqual(goal, dict(source=a["source"], parts=a["parts"]))
+        pending, = latest["pending_unverified"]
+        self.assertEqual((pending["unit"], pending["result"]), ("B1-01", "pending"))
+        self.assertNotIn("demand_id", pending)
+
+        # 从说明表提取字段，既查必需字段，也查说明中多写、写错层的字段。
+        path = PLANNER / "SKILL.md"
+        self.assertTrue(path.is_file())
+        spec = read(path)
+        for token in (marker, fence, *rows):
+            self.assertIn(token, spec)
+        for label, objects, required in (
+            ("文件顶层", (first, latest), "schema_version doc_ref round_id demands pending_unverified"),
+            ("每条需求", first["demands"] + latest["demands"],
+             "demand_id state_hash status recurs_from needs_prereq required_mode retest_method uncovered_targets"),
+            ("未覆盖目标", (goal,), "source parts"),
+            ("题源", (goal["source"],), "id version"),
+            ("待核实记录", (pending,), "id unit mode source parts"),
+        ):
+            with self.subTest(level=label):
+                lines = [line for line in spec.splitlines() if line.startswith(f"| {label} |")]
+                self.assertEqual(len(lines), 1)
+                fields = set(re.findall(r"`([^`]+)`", lines[0].split("|")[2]))
+                self.assertFalse(set(required.split()) - fields)
+                for obj in objects:
+                    self.assertFalse(fields - obj.keys())
 
     def old_command(self, d, cmd, layer):
         label = cmd == "label"

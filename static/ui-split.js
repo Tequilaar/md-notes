@@ -6,6 +6,7 @@ import { pinMethods } from './ui-structure.js';
 import { disarm } from './ui-approval.js';
 import { layout, pick } from './ui-cards.js';
 import { closePeek } from './ui-peek.js';
+import { renderCollect } from './ui-collect.js';
 
 function directory(d) {
   const view=d.structure;
@@ -116,7 +117,7 @@ function mount() {
 }
 
 function start(id) {
-  if (S.split || S.masked || S.ime) return;
+  if (S.split || S.masked || S.ime || S.study?.collect) return;
   const obj=S.reviewIndex?.items.get(id);
   if (!obj) return;
   closePeek();
@@ -135,6 +136,7 @@ function start(id) {
   document.body.classList.add('split-mode');
   showToc(false,true);
   change(point,point===id ? null : id);
+  renderCollect();
   renderDirectory();
   scrollTo(0,0);
 }

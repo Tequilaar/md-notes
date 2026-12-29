@@ -71,7 +71,10 @@ function dialog(ctx,title,action,submit,destructive=false) {
     h('header',{},h('h2',{id:'m-title'},title),h('span',{},x.p.title)),form,error,
     h('footer',{},destructive?tip('确认后可撤销'):h('kbd',{},`${ui.shortcut} ↩ 保存`),back,save));
   let dirty = false, busy = false, read, last, op, uncertain = false;
-  const forget = () => { el.close(); el.remove(); active=null; };
+  const forget = () => {
+    el.close(); el.remove(); active=null;
+    ui.finishComposition();
+  };
   const show = () => {
     if (f!==S.id || !S.edit || S.masked || active) return toast('请在原文打开编辑后找回');
     ui.disarm();ui.hidePop();getSelection().removeAllRanges();
@@ -128,6 +131,7 @@ function dialog(ctx,title,action,submit,destructive=false) {
 }
 
 export function compare(key,sel) {
+  if (!editable.includes(S.doc.structure?.by_key?.[key]?.kind)) return;
   const c=snapshot(key);
   if (!c) return;
   const {x}=c, {raw}=x.p;
@@ -135,11 +139,15 @@ export function compare(key,sel) {
   if (sel?.more || start<a || end>z || start>=end) return toast('请选中同一段正文里的字，保留标题和编号');
   const expected=raw.slice(start,end), tx=area('replacement',expected);
   const d=dialog(c,sel?'局部编辑':'整段编辑','range_edit','保存');
-  const orig=h('pre',{},raw.slice(a,start),sel?h('mark',{},expected):expected,raw.slice(end,z));
-  const left=h('section.m-source',{},h('b',{},'原文'),orig);
-  const right=h('section.m-draft',{},field(sel?'替换为':'修改正文',tx));
-  d.pane.append(h('div.m-grid',{},left,right));
-  tx.oninput=preview(right,()=>raw.slice(a,start)+tx.value+raw.slice(end,z));
+  const grid=h('div.m-grid'), draft=h('section.m-draft',{},field(sel?'替换为':'修改正文',tx));
+  let orig;
+  if (sel) {
+    orig=h('pre',{},raw.slice(a,start),h('mark',{},expected),raw.slice(end,z));
+    grid.append(h('section.m-source',{},h('b',{},'原文'),orig));
+  } else grid.classList.add('m-whole');
+  grid.append(draft);
+  d.pane.append(grid);
+  tx.oninput=preview(sel?draft:grid,()=>raw.slice(a,start)+tx.value+raw.slice(end,z));
   d.open(()=>({unit:key,start:toCP(raw,start),end:toCP(raw,end),expected,replacement:tx.value}));
   if (sel) {
     const mark=orig.querySelector('mark');

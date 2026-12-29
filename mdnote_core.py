@@ -21,7 +21,7 @@ import mdnote_platform as platform
 from mdnote_platform import NoteError, file_state, canonical_path as on_disk
 from mdnote_anchors import CTX, _common_prefix, _common_suffix, find_all, locate
 
-VERSION = "1.5"          # 唯一的版本号：mdnote --version、/api/ping、页面「更多」、CHANGELOG 最上面一条都跟它走
+VERSION = "1.5.1"        # 唯一的版本号：mdnote --version、/api/ping、页面「更多」、CHANGELOG 最上面一条都跟它走
 DEFAULT_PORT = 8802
 SF_DATALESS = getattr(platform.backend, "SF_DATALESS", 0)
 LABELS = ("必抄", "待定", "可删")

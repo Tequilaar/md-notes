@@ -54,6 +54,76 @@ final class T: NSObject, WKNavigationDelegate {
         if await js("return document.activeElement.value") as? String != t { _ = await js("document.execCommand('insertText',false,\(q(t)))") }
         await click(30, 600); await nap(450)
     }
+    /// 只向这个隐身的 WebView 投递鼠标事件。用页面缩放模拟窄窗口，坐标换回视图点。
+    func toolbar() async {
+        func hit(_ selector: String) async {
+            let point = await pt("""
+              const e=document.querySelector(\(q(selector)))
+              if (!e?.offsetHeight) return null
+              if (!e.closest('#bar,dialog')) e.scrollIntoView({block:'center'})
+              const r=e.getBoundingClientRect()
+              return [r.left+r.width/2,r.top+r.height/2]
+              """)
+            guard let p = point else { return check("点得到 \(selector)", false) }
+            await click(p.0 * v.pageZoom, p.1 * v.pageZoom)
+        }
+        func toggle(_ name: String) async {
+            await hit("#collect-toggle")
+            let result = await js("""
+              const b=document.querySelector('#collect-toggle'), t=document.querySelector('#collect-tools')
+              return b?.innerText==='结束收录' && b.getAttribute('aria-pressed')==='true' &&
+                !!t?.querySelector('[data-brush=must]')?.offsetHeight && !!t.querySelector('[data-collect-filter]') &&
+                t.getBoundingClientRect().top>=b.getBoundingClientRect().bottom
+              """) as? Bool == true
+            check(name, result)
+            print("鼠标收录", name, result)
+            if await js("return !!document.querySelector('#collect-tools')") as? Bool == true { await hit("#collect-toggle") }
+        }
+        _ = await js("""
+          window.mouseLog=[]
+          for (const k of ['mousedown','mouseup','click']) window.addEventListener(k,e=>{
+            if (e.target.closest?.('#collect-toggle')) mouseLog.push(k)
+          },true)
+          """)
+        await hit("#bar .edb")
+        await hit("[data-k='A1-01e1'] .m-edit")
+        _ = await js("document.querySelector('#maintain textarea')?.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))")
+        check("弹窗内开始组字", await js("return __mdnote.S.ime") as? Bool == true)
+        await hit(".m-cancel")
+        await hit("#bar .edb")
+        await toggle("取消编辑未收到组字结束")
+        _ = await js("window.dispatchEvent(new Event('blur'))")
+        check("失焦复位输入状态", await js("return !__mdnote.S.ime") as? Bool == true)
+        _ = await js("document.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))")
+        await hit("#bar .name")
+        check("文件菜单可打开", await js("return !!document.querySelector('.menu')") as? Bool == true)
+        await hit("#bar .name")
+        check("再点文件名关闭", await js("return !document.querySelector('.menu')") as? Bool == true)
+        await hit("#bar input")
+        await toggle("文件菜单和搜索切回收录")
+        if let p = await pt("const r=document.querySelector('#collect-toggle').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]") {
+            v.mouseDown(with: ev(.leftMouseDown, p.0, p.1))
+            await nap(60)
+            _ = await js("await __mdnote.refresh()")
+            v.mouseUp(with: ev(.leftMouseUp, p.0, p.1))
+            await nap(260)
+            let on = await js("return !!document.querySelector('#collect-tools')?.offsetHeight") as? Bool == true
+            print("鼠标收录 按下时刷新", on)
+            check("按住收录刷新后仍能点击", on)
+            if on { await hit("#collect-toggle") }
+        } else { check("刷新前有收录按钮", false) }
+        await hit(".block-nav .next")
+        check("切到第二块", await js("return document.querySelector('.block-count')?.innerText==='第 2 / 2 块'") as? Bool == true)
+        v.pageZoom = 1.65
+        await nap(300)
+        check("缩放到窄版", await js("return innerWidth<800") as? Bool == true)
+        await toggle("缩放窄版换块")
+        v.pageZoom = 1
+        await nap(300)
+        await hit(".block-nav .prev")
+        let sequence = await js("return mouseLog.slice(0,3).join(' ')") as? String
+        check("鼠标按下抬起再点击", sequence == "mousedown mouseup click", sequence)
+    }
     func reader(_ url: String) async {
         _ = await js("await __mdnote.open(new URL(\(q(url))).searchParams.get('f'))")
         await nap(350)
@@ -61,6 +131,7 @@ final class T: NSObject, WKNavigationDelegate {
           return document.querySelector('.block-count')?.innerText==='第 1 / 2 块' &&
             document.querySelectorAll('#toc [data-special]').length===2 && !document.querySelector('.chip')
           """) as? Bool == true)
+        await toolbar()
         _ = await js("document.querySelector('[data-special=combined]')?.click()")
         await nap(200)
         check("无解答题保留题干，关系行不混入正文", await js("""
@@ -79,6 +150,7 @@ final class T: NSObject, WKNavigationDelegate {
           return !!q && q===document.querySelector('.split-right > .pt') &&
             !!q.querySelector('[data-kind=answer] > .in[hidden]') && document.querySelector('#toc').hidden
           """) as? Bool == true)
+        check("并排隐藏收录", await js("return !document.querySelector('#collect-toggle')?.offsetHeight") as? Bool == true)
         check("附录在原题上方预览，浮窗沿用同一张表", await js("""
           document.querySelector('.split-left a[data-href="#APP-a1"]')?.click()
           const table=document.querySelector('#peek.docked table')
@@ -93,19 +165,21 @@ final class T: NSObject, WKNavigationDelegate {
             document.querySelectorAll('[data-k="A1-01"] [data-k="A1-01e1"]').length===1 &&
             document.querySelector('.block-count')?.innerText==='第 1 / 2 块'
           """) as? Bool == true)
-        check("对照原文、组字回车不提交、取消不改稿", await js("""
+        check("整段双栏、组字回车不提交、取消不改稿", await js("""
           const $=s=>document.querySelector(s), state=__mdnote.S
           window.beforeEdit=state.doc.structure.snapshot
           $('#bar .edb').click()
           $('[data-k="A1-01e1"] .m-edit').click()
           const t=$('#maintain textarea')
+          const original=t.value
           t.value='Move left by $2$.'
           t.dispatchEvent(new Event('input',{bubbles:true}))
           const e=new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true,cancelable:true})
           Object.defineProperty(e,'keyCode',{value:229})
           t.dispatchEvent(e)
           await new Promise(r=>setTimeout(r,200))
-          const kept=$('#maintain .m-source')?.innerText.includes('Start at 3') && !!$('.m-preview .katex')
+          const kept=original.includes('Start at 3') && !$('#maintain .m-source') && !!$('.m-preview .katex') &&
+            t.getBoundingClientRect().right<$('.m-preview').getBoundingClientRect().left
           $('.m-cancel')?.click()
           return kept && !$('#maintain') && beforeEdit===state.doc.structure.snapshot
           """) as? Bool == true)

@@ -1,4 +1,4 @@
-import { initSession } from './ui-session.js';
+import { initSession, finishComposition } from './ui-session.js';
 import { initCollect } from './ui-collect.js';
 import { initReader } from './ui-reader.js';
 import { initReview } from './ui-review.js';
@@ -35,7 +35,7 @@ initApproval(bindings);
 initSplit(bindings);
 initPeek(bindings);
 initEditor(bindings);
-initMaintain(bindings, {modifier, shortcut, act, done, media, jump, item, menu, disarm, hidePop});
+initMaintain(bindings, {modifier, shortcut, act, done, media, jump, item, menu, disarm, hidePop, finishComposition});
 on(window, 'pagehide', e => {
   if (!e.persisted) for (const fn of cleanups.splice(0).reverse()) fn();
 });

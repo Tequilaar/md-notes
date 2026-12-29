@@ -1,5 +1,5 @@
 import { esc, LABELS, $, TOKEN, VERSION, RELEASE, bar, notice, stage, docEl, side, wires, bands, pop, toc, S, h, btn, partOf, toast, clearToasts } from './ui-base.js';
-import { head, notices } from './ui-bar.js';
+import { head, notices, closeMenu } from './ui-bar.js';
 import { nodes, draw, here, back, saveAt, resume, reveal } from './ui-reader.js';
 import { resetPractice } from './ui-practice.js';
 import { closeReading } from './ui-split.js';
@@ -118,6 +118,14 @@ async function open(id, first) {
 }
 function broken(id, e) {
   S.id = null; S.doc = null; home(h('p', {}, e.msg, ' ', e.state === 'cloud' ? btn('从 iCloud 取下来', async ev => { ev.target.disabled = true; ev.target.textContent = '正在取…'; const n = opening; try { await call(`/api/doc?f=${id}&fetch=1`); if (n === opening) open(id, true); } catch (x) { if (n === opening) broken(id, x); } }) : btn('重试', () => open(id, true))));
+}
+// 组字时暂存的刷新只交给原来的页面。弹窗移除或切到别的应用时可能收不到 compositionend。
+export function finishComposition() {
+  S.ime = false;
+  if (!S.wait) return;
+  const d = S.wait, n = drawn, id = S.id;
+  S.wait = null;
+  setTimeout(() => { if (id && S.id === id && n === drawn) take(d); }, 0);
 }
 function take(d) {
   disarm();
@@ -258,14 +266,29 @@ function updateSignal(text) {
 }
 
 /* ---------------------------------------------------------------- 首页 */
+let picking = false;
+export async function pickFile() {
+  const picker = window.webkit?.messageHandlers?.mdnotePick;
+  if (picker && window === window.top) {
+    try { picker.postMessage('pick'); } catch { toast('未能打开选择文件窗口，请重试'); }
+    return;
+  }
+  if (picking) return;
+  picking = true;
+  const hint = toast('正在打开选择文件窗口…');
+  try {
+    const j = await call('/api/open', {});
+    if (j.id) open(j.id);
+  } catch (e) { toast(e.msg); }
+  finally { picking = false; hint.drop(); }
+}
 async function home(extra) {
   closeReading(false);
   stopWatch(); resetPractice({}); opening++; saveAt(); clearToasts(); S.lastRemoval = null; S.id = null; S.doc = null; S.ime = false; S.wait = null; document.title = 'MD 批注'; head(); toc.hidden = true; S.tocSig = ''; notice.textContent = ''; side.textContent = ''; cards.clear(); nodes.clear(); S.shape = ''; bands.textContent = wires.textContent = '';
   stage.classList.add('solo');
   const pick = btn('打开 MD 文件…', async () => {
     pick.disabled = true;
-    try { const j = await call('/api/open', {}); if (j.id) open(j.id); } catch (e) { toast(e.msg); }
-    pick.disabled = false;
+    try { await pickFile(); } finally { pick.disabled = false; }
   }, 'main');
   const list = h('ul', { hidden: true });
   docEl.replaceChildren(h('div.home', {}, h('h1', {}, 'MD 批注'), extra || h('p', {}, '打开任意一个 Markdown 文件，在这里看、改、批注。'), pick, list));
@@ -288,6 +311,10 @@ export function initSession({on, clean}) {
   for (const name of ['focus','pageshow','online','visibilitychange']) {
     on(window, name, () => watch(true));
   }
-  on(window, 'blur', () => { S.down = false; S.over = 0; });
+  on(window, 'blur', () => {
+    S.down = false; S.over = 0;
+    closeMenu();
+    finishComposition();
+  });
   on(window, 'pagehide', stopWatch, true);
 }

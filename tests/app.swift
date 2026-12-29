@@ -7,7 +7,7 @@
 //   · 提示框、对话框、选文件和打印的面板、「关于」、浏览器、访达，都只记下来不摆出来，由测试替人回答。
 //   · 不读也不写系统的剪贴板；不发系统级的按键和鼠标（按键是直接交给窗口的）。
 //   · 应用启动的服务在演练模式（MDNOTE_OPEN_DRYRUN、MDNOTE_PICK_FAKE，由 tests/app.sh 设好，没设就不肯跑）：
-//     页面上「在 Finder 里显示」「打开别的 MD 文件…」是服务去做的，演练时它只应一声，不打开访达、不弹选文件的面板。
+//     网页选文件的原生面板也由 Desk 代答。服务的备用接口只应一声，不打开访达或面板。
 //   · 隐藏、最小化、缩放、全屏、前置全部窗口这几个系统自带的动作不经过 app/Desk.swift，所以在这里直接拦住：谁叫都不照办，只记一笔。
 // 要窗口真的在最前面、或者真的要用剪贴板才测得了的那几项（下面的 needFront）只在 MDNOTE_TEST_FRONT=1 时跑。
 // 那时窗口会出现在屏幕上并拿走键盘，所以要先问过正在用电脑的人。
@@ -386,6 +386,50 @@ final class TestHook {
         finish(quit: quit)
     }
 
+    /// 两处网页入口都应复用原生面板，服务的演练开关仍开着。
+    func webPicker(_ tab: Tab, home: Bool) async {
+        let count = panels.count, source = home ? "首页" : "文件菜单"
+        let button = home ? ".home button.main" : ".menu button"
+        if home { _ = await until(4) { await num(tab, "return document.querySelectorAll('.home button.main').length") == 1 } }
+        let calls = await num(tab, """
+          const send = window.fetch
+          let n = 0
+          window.fetch = (url, ...args) => {
+            if (String(url).startsWith('/api/open')) n++
+            return send(url, ...args)
+          }
+          try {
+            if (!\(home)) document.querySelector('#bar .name').click()
+            const b = document.querySelector('\(button)')
+            if (!b?.textContent.startsWith('打开')) return -1
+            b.click()
+            await new Promise(r=>setTimeout(r,100))
+            return n
+          } finally { window.fetch = send }
+          """)
+        _ = await until(1) { panels.count > count }
+        let detail = "\(source) /api/open=\(calls) 原生面板=\(panels.count-count)"
+        say(detail)
+        check("\(source)直接选 Markdown", calls == 0 && panels.count == count + 1 &&
+              panels.last?.0 is NSOpenPanel && panels.last?.0.message == "选一个 Markdown 文件", detail)
+        if !home {
+            let before = panels.count
+            let sent = await js(tab, """
+              const bridge = window.webkit?.messageHandlers?.mdnotePick
+              if (!bridge) return false
+              bridge.postMessage({path:'test.md'})
+              const frame = document.createElement('iframe')
+              frame.hidden = true
+              document.body.append(frame)
+              frame.contentWindow.webkit?.messageHandlers?.mdnotePick?.postMessage('pick')
+              await new Promise(r=>setTimeout(r,150))
+              frame.remove()
+              return true
+              """)
+            check("选文件不接受路径参数或子页面请求", sent as? Bool == true && panels.count == before)
+        }
+    }
+
     /// 第一次启动：服务由应用启动，窗口、文件、链接、图片、导出、菜单、按键。
     func main() async {
         let f1 = dir + "/Test_CheatSheet.md", f2 = dir + "/长文.md", f3 = dir + "/第三个.md", p = Config.port
@@ -397,12 +441,14 @@ final class TestHook {
         check("服务是这个应用启动的", app.server.owns && app.server.state == .up)
         check("系统自带的面板和菜单是中文的", Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true, Bundle.main.preferredLocalizations)
 
+        await webPicker(t1, home: true)
         // 打开文件：标题跟着文件走
         app.openFiles([f1])
         check("打开文件后，窗口标题是文件名", await loaded(t1, "Test_CheatSheet"), t1.window.title)
         check("停在首页的那一页直接拿来显示文件，不多开", app.tabs.count == 1)
         check("公式排出来了", await until(15) { await num(t1, "return document.querySelectorAll('#doc .katex').length") > 10 })
         check("被别的窗口挡着，页面也照常在跑（测试的窗口排在最后面）", await text(t1, "return document.visibilityState") == "visible")
+        await webPicker(t1, home: false)
 
         // 第二个文件走系统那条路：Finder 的「打开方式」、把文件拖到图标上，都是它
         await handOver([f2])
@@ -592,7 +638,7 @@ final class TestHook {
         act(t1, "文件", "在浏览器里打开")
         check("文件 › 在浏览器里打开：把这一页交给浏览器", opened.last == t1.web.url, opened.last)
 
-        // 页面上「在 Finder 里显示」和「打开别的 MD 文件…」是服务去做的。测试时服务在演练模式：只应一声（有没有真的去做，tests/app.sh 在应用退出后核对）
+        // 直接验证浏览器用的两个服务接口。测试时服务在演练模式，应用退出后由 tests/app.sh 核对。
         let dry = await js(t1, "const k = document.querySelector('meta[name=mdnote-token]').content, post = async (u, b) => (await fetch(u, {method: 'POST', headers: {'X-Mdnote-Token': k, 'Content-Type': 'application/json'}, body: JSON.stringify(b)})).json(); const a = await post('/api/reveal', {f: __mdnote.S.id}), b = await post('/api/open', {}); return [a.ok === true, b.ok === true, b.id === null]") as? [Bool]
         check("页面叫服务「在 Finder 里显示」「选一个文件」：测试时服务只应一声", dry == [true, true, true], dry)
 

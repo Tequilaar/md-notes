@@ -200,9 +200,17 @@ function emptyState(t) {
 export function renderCollect() {
   const t=mode(), data=S.doc.collect;
   const old=docEl.classList.contains('collecting');
-  for (const e of bar.querySelectorAll('#collect-toggle,#collect-tools,.collect-stale')) e.remove();
-  if (ready()) bar.querySelector('.edb')?.before(button(t?'结束收录':'收录',
-    {id:'collect-toggle','aria-pressed':String(!!t),className:'switch-page'},toggle));
+  for (const e of bar.querySelectorAll('#collect-tools,.collect-stale')) e.remove();
+  const current=bar.querySelector('#collect-toggle');
+  if (!ready()) current?.remove();
+  else {
+    const b=current || button('',{id:'collect-toggle',className:'switch-page'},toggle);
+    if (!current) bar.querySelector('.edb')?.before(b);
+    if (b.getAttribute('aria-pressed')!==String(!!t)) {
+      b.textContent=t?'结束收录':'收录';
+      b.setAttribute('aria-pressed',String(!!t));
+    }
+  }
   if (!old && !t) return;
   docEl.classList.toggle('collecting',!!t);
   docEl.querySelector('.collect-empty')?.remove();
@@ -289,7 +297,11 @@ function click(e) {
   if (!run && (!row || !getSelection().isCollapsed || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)) return;
   e.preventDefault();
   e.stopImmediatePropagation();
-  if (S.ime || composing(e) || S.move || S.tray) return;
+  if (S.ime || composing(e) || S.move || S.tray) {
+    if (run===toggle) toast(S.move ? '请先完成或取消批注定位，再切换收录' :
+      S.tray ? '请先放好图片或取消放置，再切换收录' : '请先完成输入法选字，再切换收录');
+    return;
+  }
   if (run) run(); else write(targetOf(row));
 }
 

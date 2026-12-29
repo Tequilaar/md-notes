@@ -10,8 +10,8 @@ format: cheatsheet-v2
 
 #### A1-01 等可能与条件概率
 
-> - 每张标牌被抽到的机会相同。已知事件 $B$ 发生时，条件概率（conditional probability）只在满足 $B$ 的标牌中计算。
-> - 在等可能抽样下，$P(A\mid B)=n(A\cap B)/n(B)$，要求 $n(B)>0$。两个方向的分母见[查阅表](#APP-a1)。
+- 每张标牌被抽到的机会相同。已知事件 $B$ 发生时，条件概率（conditional probability）只在满足 $B$ 的标牌中计算。
+- 在等可能抽样下，$P(A\mid B)=n(A\cap B)/n(B)$，要求 $n(B)>0$。两个方向的分母见[查阅表](#APP-a1)。
 
 ##### A1-01e1 Copper tray
 
@@ -32,7 +32,7 @@ Four of ten tags are stamped. A tag is drawn uniformly at random. Given that it 
 
 ##### A1-m1 圈定分母
 
-> - 圈出题干中已知满足的条件。在圈内数符合所求性质的标牌，再除以圈内总数。反向提问时重新圈选。
+圈出题干中已知满足的条件。在圈内数符合所求性质的标牌，再除以圈内总数。反向提问时重新圈选。
 
 ## B · 合并计数
 
@@ -40,7 +40,7 @@ Four of ten tags are stamped. A tag is drawn uniformly at random. Given that it 
 
 #### B1-01 互斥分组
 
-> - 互斥分组（disjoint groups）之间没有共同元素。每张标牌只在一个托盘里，分组计数之和等于总数。
+互斥分组（disjoint groups）之间没有共同元素。每张标牌只在一个托盘里，分组计数之和等于总数。
 
 ## 综合题
 
@@ -61,9 +61,9 @@ Four tags are round. Three are from X, so the probability is $3/4$.
 
 ### APP-a1 查阅表
 
-> - $X$ 表示来自托盘 X，$R$ 表示圆形。各行只在分母非零时使用。
->
->   | Given | Probability | Denominator |
->   | --- | --- | --- |
->   | Round | $P(X\mid R)$ | $n(R)$ |
->   | Tray X | $P(R\mid X)$ | $n(X)$ |
+$X$ 表示来自托盘 X，$R$ 表示圆形。各行只在分母非零时使用。
+
+| Given | Probability | Denominator |
+| --- | --- | --- |
+| Round | $P(X\mid R)$ | $n(R)$ |
+| Tray X | $P(R\mid X)$ | $n(X)$ |

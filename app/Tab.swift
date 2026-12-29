@@ -60,6 +60,23 @@ final class StatusView: NSView {
     @objc private func reveal() { Desk.reveal(Config.log) }
 }
 
+/// 只接受当前工具主页面的选文件请求。网页不能传路径，也拿不到系统面板的选择结果。
+@MainActor
+private final class FilePickerBridge: NSObject, WKScriptMessageHandler {
+    weak var tab: Tab?
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        let frame = message.frameInfo, origin = frame.securityOrigin
+        guard message.name == "mdnotePick", message.body as? String == "pick",
+              let tab, message.webView === tab.web, tab.ready, !tab.parked, tab.isPage,
+              frame.isMainFrame, let page = tab.web.url, let source = frame.request.url,
+              Policy.own(page, port: Config.port), Policy.own(source, port: Config.port),
+              page.path == "/", source.path == "/", source.host == page.host,
+              origin.protocol == "http", origin.host == page.host, origin.port == Config.port else { return }
+        tab.app.pick(nil)
+    }
+}
+
 final class Tab: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     unowned let app: App
     let window: NSWindow
@@ -76,6 +93,8 @@ final class Tab: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate 
     init(app: App, frame: NSRect) {
         self.app = app
         let c = WKWebViewConfiguration()
+        let picker = FilePickerBridge()
+        c.userContentController.add(picker, name: "mdnotePick")
         c.websiteDataStore = .default()                              // 页面记在本地的东西（草稿、折叠、目录开关）跨重启留着
         web = WKWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: c)
         web.allowsBackForwardNavigationGestures = true
@@ -85,6 +104,7 @@ final class Tab: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate 
         web.autoresizingMask = [.width, .height]
         window = Desk.window.init(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
+        picker.tab = self
         window.setFrame(frame, display: false)
         window.title = Config.name
         window.isReleasedWhenClosed = false; window.isRestorable = false

@@ -1,7 +1,7 @@
 import { compare, localActions } from './ui-maintain.js';
 import { R, LABELS, stage, docEl, side, pop, tray, toc, S, slim, h, btn, toCP, partOf, composing, newId, toast } from './ui-base.js';
-import { done, call, drawn, use, act, sayErr, run, draft, sent, open, take, refresh } from './ui-session.js';
-import { menuEl, closeMenu, modifier, shortcut } from './ui-bar.js';
+import { done, call, drawn, use, act, sayErr, run, draft, sent, open, finishComposition, refresh } from './ui-session.js';
+import { menuEl, closeMenu, onMenuButton, modifier, shortcut } from './ui-bar.js';
 import { hostFor, unitFor } from './ui-structure.js';
 import { openPeek } from './ui-peek.js';
 import { nodes, isItem, isKind, draws, draw, here, folds, setFold, reveal, goto, showToc, jump, labelMenu } from './ui-reader.js';
@@ -290,7 +290,7 @@ export { hidePop, probe, compose, homeOf, orphan, restore, copy, setEdit, edit, 
 export function initEditor({on}) {
   on(document, 'mousedown', e => {
     S.down = true;
-    if (menuEl && !menuEl.contains(e.target) && !(e.target.closest && e.target.closest('#bar input'))) closeMenu();
+    if (menuEl && !menuEl.contains(e.target) && !onMenuButton(e.target) && !e.target.closest?.('#bar input')) closeMenu();
     if (slim.matches && !toc.hidden && !toc.contains(e.target) && !(e.target.closest && e.target.closest('.tocb'))) showToc(false, true);      /* 盖在正文上的目录：点别处就收起 */
     if (pop.contains(e.target)) { e.preventDefault(); return; }
     hidePop();
@@ -307,7 +307,7 @@ export function initEditor({on}) {
   on(document, 'mouseup', e => { S.down = false; if (S.masked) return; tidy(e); if (!pop.contains(e.target) && !(getSelection().isCollapsed && e.target.closest && e.target.closest('#doc') && e.target.closest(ATOM))) setTimeout(probe, 0); });
   on(document, 'keyup', e => { if (e.shiftKey || e.key === 'Shift') probe(); });
   on(document, 'compositionstart', () => { S.ime = true; });
-  on(document, 'compositionend', () => { S.ime = false; if (S.wait) { const d = S.wait, n = drawn; S.wait = null; setTimeout(() => { if (n === drawn) take(d); }, 0); } });
+  on(document, 'compositionend', finishComposition);
   on(docEl, 'scroll', () => later(), true);              /* 宽公式左右滚动时，底色和线跟着走 */
   on(docEl, 'mousemove', e => { if (!e.buttons) S.down = false; if (!S.down && S.doc) { const c = under(e); hot(c ? c.id : null); } });
   on(docEl, 'mouseleave', () => hot(null));
@@ -338,8 +338,14 @@ export function initEditor({on}) {
   on(document, 'keydown', e => { if (e.key === 'Enter' && e.target.matches && e.target.matches('a[data-href]')) link(e.target); });
   on(docEl, 'dblclick', e => {                   /* 编辑开着：双击哪里就改哪里 */
     if (!S.edit || !S.doc || e.target.closest('button,.ed,a,textarea,input')) return;
+    if (S.doc.structure) {
+      if (S.ime || S.move || S.tray || e.target.closest('select,summary,[contenteditable]')) return;
+      const body = e.target.closest('.bd'), host = body && hostFor(body);
+      if (host) compare(unitFor(host));
+      return;
+    }
     const s = getSelection(), sel = s.rangeCount && !s.isCollapsed ? source(s.getRangeAt(0)) : null;
-    if (sel && !S.doc.structure) edit(sel.unit, sel.s);
+    if (sel) edit(sel.unit, sel.s);
   });
   on(document, 'beforepaste', e => { if (S.doc && !inField(e.target)) e.preventDefault(); });      /* Safari：没点输入框时也允许粘贴 */
   on(document, 'paste', e => {

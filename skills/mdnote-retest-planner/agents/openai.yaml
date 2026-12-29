@@ -1,0 +1,4 @@
+interface:
+  display_name: "MD 批注 · 复测规划"
+  short_description: "核对手动转交的复测清单，按状态去重，区分待核实、补前置和复测安排"
+  default_prompt: "用 $mdnote-retest-planner 对照我转交的复测文件和上次清单，列出新增、调整、关闭和待核实项，按剩余小问与作答条件给出建议，不写入日历。"
