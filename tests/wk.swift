@@ -87,9 +87,9 @@ final class T: NSObject, WKNavigationDelegate {
           """)
         await hit("#bar .edb")
         await hit("[data-k='A1-01e1'] .m-edit")
-        _ = await js("document.querySelector('#maintain textarea')?.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))")
-        check("弹窗内开始组字", await js("return __mdnote.S.ime") as? Bool == true)
-        await hit(".m-cancel")
+        _ = await js("document.querySelector('.live-editor .cm-content')?.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))")
+        check("正文框内开始组字", await js("return __mdnote.S.ime") as? Bool == true)
+        await hit(".live-cancel")
         await hit("#bar .edb")
         await toggle("取消编辑未收到组字结束")
         _ = await js("window.dispatchEvent(new Event('blur'))")
@@ -132,12 +132,65 @@ final class T: NSObject, WKNavigationDelegate {
             document.querySelectorAll('#toc [data-special]').length===2 && !document.querySelector('.chip')
           """) as? Bool == true)
         await toolbar()
+        check("单窗公式和表格随光标展开，组字期间不提交，失焦可复位", await js(#"""
+          const $=s=>document.querySelector(s), wait=()=>new Promise(r=>setTimeout(r,60))
+          $('#bar .edb').click()
+          $('[data-k="A1-01"] > .hd .m-edit').click()
+          try{
+            for(let i=0;i<35&&!$('.live-editor .cm-content');i++)await wait()
+            const v=$('.live-editor')?.editor?.view
+            if(!v)return false
+            const add='\n\n$$\nx=1\n$$\n\n| x | y |\n| --- | --- |\n| $x$ | $y$ |'
+            v.dispatch({changes:{from:v.state.doc.length,insert:add},selection:{anchor:0}})
+            await wait()
+            if(!$('.cm-content .katex-display')||!$('.cm-content table .katex'))return false
+            v.dispatch({selection:{anchor:v.state.doc.toString().indexOf('x=1')}})
+            if($('.cm-content .katex-display'))return false
+            v.dispatch({selection:{anchor:v.state.doc.length}})
+            if($('.cm-content table')||!$('.cm-content .katex-display'))return false
+            v.contentDOM.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))
+            v.contentDOM.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true,cancelable:true}))
+            await wait()
+            if(!__mdnote.S.ime||!v.state.doc.toString().endsWith(add))return false
+            window.dispatchEvent(new Event('blur'))
+            return !__mdnote.S.ime && !!$('.live-editor')
+          }finally{
+            $('.live-cancel')?.click();$('.live-discard')?.click();$('.m-cancel')?.click()
+            if(__mdnote.S.edit)$('#bar .edb').click()
+          }
+          """#) as? Bool == true)
         _ = await js("document.querySelector('[data-special=combined]')?.click()")
         await nap(200)
         check("无解答题保留题干，关系行不混入正文", await js("""
           const q=document.querySelector('[data-k="Q-e2"] .bd');
           return !!q?.offsetHeight && q.innerText.includes('through 6') && !q.innerText.includes('主知识点')
           """) as? Bool == true)
+        check("单窗综合题剥离题头与关系，保存中文和公式再撤销", await js(#"""
+          const $=s=>document.querySelector(s), pause=()=>new Promise(r=>setTimeout(r,60))
+          const raw=()=>__mdnote.S.doc.parts.find(p=>p.key==='Q-e2').raw, old=raw()
+          $('#bar .edb').click()
+          $('[data-k="Q-e2"] > .hd .m-edit').click()
+          try{
+            for(let i=0;i<35&&!$('.live-editor .cm-content');i++)await pause()
+            const v=$('.live-editor')?.editor?.view
+            if(!v || !old.includes('主知识点') || /主知识点|Q-e2|关联/.test(v.state.doc.toString()))return false
+            const label='检查方向 🧭 $d<0$。\n\n'
+            v.contentDOM.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))
+            v.dispatch({changes:{from:0,insert:label},selection:{anchor:label.length}})
+            v.contentDOM.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'检查方向'}))
+            await pause()
+            if(__mdnote.S.ime||!$('.cm-content .katex'))return false
+            $('.live-save').click()
+            for(let i=0;i<60&&$('.live-editor');i++)await pause()
+            if(raw()!==old.replace('On a ring',()=>label+'On a ring'))return false
+            $('#toast [data-u] button').click()
+            for(let i=0;i<60&&raw()!==old;i++)await pause()
+            return raw()===old
+          }finally{
+            $('.live-cancel')?.click();$('.live-discard')?.click()
+            if(__mdnote.S.edit)$('#bar .edb').click()
+          }
+          """#) as? Bool == true)
         _ = await js("document.querySelector('.region-head button')?.click()")
         await nap(200)
         check("返回原块与中文公式偏移", await js("""
@@ -165,24 +218,26 @@ final class T: NSObject, WKNavigationDelegate {
             document.querySelectorAll('[data-k="A1-01"] [data-k="A1-01e1"]').length===1 &&
             document.querySelector('.block-count')?.innerText==='第 1 / 2 块'
           """) as? Bool == true)
-        check("整段双栏、组字回车不提交、取消不改稿", await js("""
+        check("整段单窗、组字回车不提交、取消不改稿", await js(#"""
           const $=s=>document.querySelector(s), state=__mdnote.S
           window.beforeEdit=state.doc.structure.snapshot
           $('#bar .edb').click()
           $('[data-k="A1-01e1"] .m-edit').click()
-          const t=$('#maintain textarea')
-          const original=t.value
-          t.value='Move left by $2$.'
-          t.dispatchEvent(new Event('input',{bubbles:true}))
+          await new Promise(r=>setTimeout(r,100))
+          const v=$('.live-editor').editor.view
+          const original=v.state.doc.toString()
+          v.dispatch({changes:{from:0,to:original.length,insert:'Move left by\n$2$.'},selection:{anchor:0}})
           const e=new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true,cancelable:true})
           Object.defineProperty(e,'keyCode',{value:229})
-          t.dispatchEvent(e)
+          v.contentDOM.dispatchEvent(e)
           await new Promise(r=>setTimeout(r,200))
-          const kept=original.includes('Start at 3') && !$('#maintain .m-source') && !!$('.m-preview .katex') &&
-            t.getBoundingClientRect().right<$('.m-preview').getBoundingClientRect().left
-          $('.m-cancel')?.click()
-          return kept && !$('#maintain') && beforeEdit===state.doc.structure.snapshot
-          """) as? Bool == true)
+          const kept=original.includes('Start at 3') && !$('#maintain') && !!$('.cm-content .katex') &&
+            v.state.doc.toString()==='Move left by\n$2$.'
+          $('.live-cancel')?.click()
+          if(!$('.live-discard'))return false
+          $('.live-discard').click()
+          return kept && !$('.live-editor') && beforeEdit===state.doc.structure.snapshot
+          """#) as? Bool == true)
         check("局部对照保存和撤销恢复原文", await js("""
           const $=s=>document.querySelector(s), pause=()=>new Promise(r=>setTimeout(r,60))
           const root=$('[data-k="A1-01e1"] > .in > .bd'), w=document.createTreeWalker(root,4)

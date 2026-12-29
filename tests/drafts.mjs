@@ -22,6 +22,11 @@ const hold = route => ev(`(()=>{
 })()`);
 const append = (selector,s) => ev(`(()=>{
   const t=document.querySelector(${JSON.stringify(selector)});
+  if(t.editor){
+    const v=t.editor.view,from=v.state.doc.length,insert=${JSON.stringify(s)};
+    v.focus();v.dispatch({changes:{from,insert},selection:{anchor:from+insert.length}});
+    return;
+  }
   t.focus();
   t.value+=${JSON.stringify(s)};
   t.setSelectionRange(t.value.length,t.value.length);
@@ -34,7 +39,8 @@ const release = async () => {
 try {
   await click('.edb');
   await click('[data-k="L-02"] > .hd .tools button','编辑');
-  const target='textarea[data-d="p:L-02"]';
+  const target='[data-k="L-02"] > .in > .bd .live-editor';
+  await b.readyEditor(target);
   await append(target,'保存的甲');
   await hold('/api/save');
   await key('Enter',4);
@@ -51,7 +57,7 @@ try {
   assert.match(x.text,/保存的甲续写的乙/);
   assert.match(x.text,/images\//);
   await go(b.url);
-  await wait(`document.querySelector('${target}')?.value.includes('续写的乙')`);
+  await wait(`document.querySelector('${target}')?.editor.value.includes('续写的乙')`);
   await click('[data-k="L-02"] .ed .row button','保存');
   await wait("!__mdnote.S.drafts['p:L-02']");
   assert.match(b.read(),/续写的乙/);

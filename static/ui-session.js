@@ -97,11 +97,12 @@ function adopt(d) {
 
 /* ---------------------------------------------------------------- 打开、刷新 */
 async function open(id, first) {
+  if (S.live && !S.live.leave()) return;
   let j;
   const n = ++opening;
   saveAt();
   try { j = await call('/api/begin', {f: id}); } catch (e) { return n === opening ? broken(id, e) : undefined; }
-  if (n !== opening) return;                               /* 等的时候又点了别的文件，或者回了首页：听后点的 */
+  if (n !== opening || (S.live && !S.live.leave())) return;                               /* 等的时候又点了别的文件，或者回了首页：听后点的 */
   closeReading(false);
   S.ime = false; S.wait = null;                            /* 原来的打字框马上就没了，组到一半的字不会再有「组完了」 */
   clearToasts(); S.lastRemoval = null; S.stay = S.home = S.fold = null;
@@ -117,6 +118,7 @@ async function open(id, first) {
   if (location.hash.length > 1) reveal(decodeURIComponent(location.hash.slice(1))); else if (!resume()) scrollTo(0, 0);
 }
 function broken(id, e) {
+  if (S.live) { S.live.pending=true;return toast(e.msg); }
   S.id = null; S.doc = null; home(h('p', {}, e.msg, ' ', e.state === 'cloud' ? btn('从 iCloud 取下来', async ev => { ev.target.disabled = true; ev.target.textContent = '正在取…'; const n = opening; try { await call(`/api/doc?f=${id}&fetch=1`); if (n === opening) open(id, true); } catch (x) { if (n === opening) broken(id, x); } }) : btn('重试', () => open(id, true))));
 }
 // 组字时暂存的刷新只交给原来的页面。弹窗移除或切到别的应用时可能收不到 compositionend。
@@ -128,6 +130,7 @@ export function finishComposition() {
   setTimeout(() => { if (id && S.id === id && n === drawn) take(d); }, 0);
 }
 function take(d) {
+  if (S.live) { S.live.pending=true;return; }
   disarm();
   drawn++;
   if (S.ime) { S.wait = d; return; }                       /* 中文输入法正在组字，先不动页面 */
@@ -186,8 +189,8 @@ async function refresh() {
   try { const j = await call('/api/doc?f=' + encodeURIComponent(id)); return await use(id, n, j.doc); }      /* AI 在上面加了东西，正在读的那一行不跑掉 */ catch (e) { if (S.id !== id) return; if (e.state) broken(id, e); else toast(e.msg); }
 }
 // 切到另一屏后，浏览器仍会保留输入焦点。只让正在进行的交互推迟更新。
-const typing = () => /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName);
-const busy = () => S.ime || S.down || !pop.hidden ||
+const typing = () => document.activeElement?.isContentEditable || /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName);
+const busy = () => !!S.live || S.ime || S.down || !pop.hidden ||
   (document.hasFocus() && (Date.now() - (S.over || 0) < 4000 || typing()));
 let off = false, stale = false;
 let controller, timer, serial = 0;
@@ -283,6 +286,7 @@ export async function pickFile() {
   finally { picking = false; hint.drop(); }
 }
 async function home(extra) {
+  if (S.live && !S.live.leave()) return;
   closeReading(false);
   stopWatch(); resetPractice({}); opening++; saveAt(); clearToasts(); S.lastRemoval = null; S.id = null; S.doc = null; S.ime = false; S.wait = null; document.title = 'MD 批注'; head(); toc.hidden = true; S.tocSig = ''; notice.textContent = ''; side.textContent = ''; cards.clear(); nodes.clear(); S.shape = ''; bands.textContent = wires.textContent = '';
   stage.classList.add('solo');

@@ -82,12 +82,12 @@ try {
     await click('.split-exit');
     await cycle();
   });
-  await scene('编辑弹窗组字中取消，退出编辑仍可收录',async()=>{
+  await scene('原位编辑组字中取消，退出编辑仍可收录',async()=>{
     await click(edit);
     await click(question+' .m-edit');
-    await startIME('#maintain textarea');
+    await startIME('.live-editor .cm-content');
     assert.ok(await state('ime'));
-    await click('.m-cancel');
+    await click('.live-cancel');
     await click(edit);
     console.log('取消后组字标志',await state('ime'));
     await cycle();
@@ -149,7 +149,7 @@ try {
   await scene('编辑、菜单、搜索、翻块、缩放与窄窗口',async()=>{
     await click(edit);
     await click(question+' .m-edit');
-    await click('.m-cancel');
+    await click('.live-cancel');
     await click(edit);
     await click(name);
     await click('#bar input');
@@ -168,31 +168,30 @@ try {
     assert.ok(await visible(point+' > .in > .bd .tex.disp .katex'));
     await b.shot('01-collect');
   });
-  await scene('整段只有修改与实时预览两栏',async()=>{
+  await scene('整段编辑和实时渲染在卡片内同一框',async()=>{
     await b.dark(true);
     await click(edit);
     await click(point+' > .hd .m-edit');
-    assert.ok(!await visible('.m-source'));
-    assert.ok(await ev(`document.querySelector('#maintain textarea').getBoundingClientRect().right <
-      document.querySelector('.m-preview').getBoundingClientRect().left`));
-    assert.ok(await visible('.m-preview .katex'));
-    assert.ok(await visible('.m-preview .tex.disp .katex'));
+    assert.ok(!await visible('#maintain') && !await visible('.m-source'));
+    assert.ok(await visible(point+' > .in > .live-editor .cm-content'));
+    assert.ok(await visible('.live-editor .katex'));
+    assert.ok(await visible('.live-editor .katex-display .katex'));
     await b.shot('02-edit');
   });
   await scene('双击正文直达整段，未开编辑、链接及锁定段不响应',async()=>{
     const p = question+' > .in > .bd p';
     await doubleClick(p);
-    assert.ok(!await visible('#maintain'));
+    assert.ok(!await visible('#maintain')&&!await visible('.live-editor'));
     await click(edit);
     await ev(`${query(point+' a[data-href]')}.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
-    assert.ok(!await visible('#maintain'));
+    assert.ok(!await visible('#maintain')&&!await visible('.live-editor'));
     await doubleClick(p);
-    assert.match(await ev(query('#maintain textarea')+'?.value || ""'),/Start at 3/);
+    assert.match(await b.buffer(),/Start at 3/);
     assert.ok(!await visible('#pop'));
-    await click('.m-cancel');
+    await click('.live-cancel');
     await ev("__mdnote.S.doc.parts.find(p=>p.key==='A1-01e1').locked=true");
     await doubleClick(p);
-    assert.ok(!await visible('#maintain'));
+    assert.ok(!await visible('#maintain')&&!await visible('.live-editor'));
   });
   await scene('普通浏览器选择文件有即时反馈，重复点击只发一次',async()=>{
     await ev(`window.picks=0;window.fetch=(f=>(url,...args)=>{

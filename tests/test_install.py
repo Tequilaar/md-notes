@@ -179,6 +179,19 @@ class Base(unittest.TestCase):
 
 
 class Install(Base):
+    def test_offline_editor(self):
+        rc, output = self.sh()
+        self.assertEqual(rc, 0, output)
+        path = "static/codemirror"
+        src, dst = self.src / path, self.lib / self.cur() / path
+        self.assertTrue((dst / "cm.min.js").is_file())
+        self.assertTrue((dst / "LICENSE").is_file())
+        self.assertEqual({p.name: p.read_bytes() for p in src.iterdir()},
+                         {p.name: p.read_bytes() for p in dst.iterdir()})
+        self.service()
+        for name in ("codemirror/cm.min.js", "live-editor.css", "ui-live.js", "ui-decor.js"):
+            self.assertEqual(get(self.port, "/static/" + name), (self.src / "static" / name).read_bytes())
+
     def test_install_update_rollback_uninstall(self):
         rc, out = self.sh()
         self.assertEqual(rc, 0, out)

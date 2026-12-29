@@ -1,5 +1,6 @@
 """持续检查文件上限、模块边界和 1.3 的用例身份。"""
 import ast
+import hashlib
 import re
 import shutil
 import subprocess
@@ -91,10 +92,18 @@ class Limits(unittest.TestCase):
             contract.Imports().test_direction()
 
     def test_script_graph(self):
+        vendor = ROOT / "static/codemirror"
+        self.assertEqual({p.name for p in vendor.iterdir()}, {
+            "cm.min.js", "entry.txt", "LICENSE", "VERSION.md", "package.json", "package-lock.json"})
+        self.assertIn(hashlib.sha256((vendor / "cm.min.js").read_bytes()).hexdigest(),
+                      contract.read("static/codemirror/VERSION.md"))
+        self.assertIn("import('./codemirror/cm.min.js')", contract.read("static/ui-live.js"))
         graph = {name:set() for name in contract.scripts()}
         for name in graph:
             refs = re.findall(r"""(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]""", contract.read(name))
             for ref in refs:
+                if name == "static/ui-live.js" and ref == "./codemirror/cm.min.js":
+                    continue
                 self.assertRegex(ref, r"^\./ui-[a-z]+\.js$")
                 other = "static/"+ref[2:]
                 self.assertIn(other, graph)

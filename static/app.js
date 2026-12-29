@@ -1,3 +1,5 @@
+import { initLive } from './ui-live.js';
+import { initInline } from './ui-inline.js';
 import { initSession, finishComposition } from './ui-session.js';
 import { initCollect } from './ui-collect.js';
 import { initReader } from './ui-reader.js';
@@ -8,9 +10,9 @@ import { initSplit } from './ui-split.js';
 import { initPeek, dismissReading } from './ui-peek.js';
 import { initApproval, recentRemoval, disarm } from './ui-approval.js';
 import { $, docEl, S, slim, composing } from './ui-base.js';
-import { undo, call, open, refresh, home, act, done } from './ui-session.js';
+import { undo, call, open, refresh, home, act, done, drawn, use } from './ui-session.js';
 import { closeMenu, menu, item, modifier, shortcut } from './ui-bar.js';
-import { nodes, draw, back, stay, reveal, showToc, spot, jump, media } from './ui-reader.js';
+import { nodes, draw, back, stay, reveal, showToc, spot, jump, media, setFold } from './ui-reader.js';
 import { search } from './ui-review.js';
 import { source, ranges, measure, band, lastLook, cards, later, layout, pick } from './ui-cards.js';
 import { hidePop, probe, compose, images, drop, inField } from './ui-editor.js';
@@ -27,6 +29,8 @@ function resize(node, fn) {
   clean(() => observer.disconnect());
 }
 const bindings = {on, resize, clean};
+initLive(bindings,{shortcut,finishComposition,later});
+initInline(bindings,{nodes,setFold,later,disarm,hidePop,finishComposition,refresh,done,call,use,drawn:()=>drawn});
 initCollect(bindings);
 initSession(bindings);
 initReader(bindings);
@@ -42,7 +46,7 @@ on(window, 'pagehide', e => {
 
 /* ---------------------------------------------------------------- 键盘和启动 */
 on(document, 'keydown', e => {
-  if (S.masked || composing(e) || dismissReading(e)) return;
+  if (S.masked || e.target.closest?.('.live-editor') || composing(e) || dismissReading(e)) return;
   if (modifier(e) && e.altKey && e.code === 'KeyM') { e.preventDefault(); probe(); if (S.sel) compose(S.sel); }
   else if (e.key === 'Escape') { closeMenu(); if (slim.matches) showToc(false, true); hidePop(); if (S.tray) drop(); S.move = null; if (S.active && !inField(e.target)) pick(null); }
   else if (modifier(e) && !e.shiftKey && !e.altKey && e.key === 'z' && S.doc && !inField(e.target)) {
@@ -58,6 +62,7 @@ on(window, 'resize', later);
 on(slim, 'change', () => { if (!S.split) showToc(!slim.matches && localStorage.toc !== '0', true); });
 on(window, 'scroll', () => { if (!S.spotRaf) S.spotRaf = requestAnimationFrame(() => { S.spotRaf = 0; spot(); }); }, { passive: true });
 on(window, 'popstate', e => {
+  if (S.live && !S.live.leave()) { history.pushState(null,'','?f='+S.id);return; }
   const x = e.state;
   if (x && S.doc && new URLSearchParams(location.search).get('f') === S.id) { if (x.at) back(x.at); else if (x.y !== undefined) scrollTo(0, x.y); else if (x.k) jump(x.k); } else start();
 });

@@ -40,6 +40,24 @@ export async function boot({ shots, sheet } = {}) {
     await b.drag(p.a, p.b);
     return ev('getSelection().toString().replace(/\\u200b/g,"")');
   };
+  // 直接操作编辑器的文本缓冲，避免测试把公式预览的 DOM 当成原文。
+  b.readyEditor = async (sel='.live-editor') => {
+    // 冷启动时先有纯文本输入框，离线模块加载后才有可派发事务的视图。
+    const until=Date.now()+5500;
+    while (Date.now()<until) {
+      if (await ev(`!!document.querySelector(${JSON.stringify(sel)})?.editor?.view`)) return;
+      await sleep(40);
+    }
+    throw Error('编辑器未就绪 '+sel+' '+JSON.stringify(errs));
+  };
+  b.buffer = (sel='.live-editor') => ev(`document.querySelector(${JSON.stringify(sel)})?.editor.value`);
+  b.editText = async (text,sel='.live-editor') => {
+    await b.readyEditor(sel);
+    return ev(`(()=>{
+      const v=document.querySelector(${JSON.stringify(sel)}).editor.view;
+      v.dispatch({changes:{from:0,to:v.state.doc.length,insert:${JSON.stringify(text)}}});
+    })()`);
+  };
   b.type = async s => { await send('Input.insertText', { text: s }); await sleep(60); };
   b.key = async (key, mods = 0, code = key) => { const o = { key, code, modifiers: mods, windowsVirtualKeyCode: { Enter: 13, Escape: 27 }[key] || key.toUpperCase().charCodeAt(0) }; await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...o }); await send('Input.dispatchKeyEvent', { type: 'keyUp', ...o }); await sleep(250); };
   b.paste = (w = 300, h = 90) => ev(`(async()=>{const c=document.createElement('canvas');c.width=${w};c.height=${h};const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,${w},${h});g.fillStyle='#234';g.font='30px sans-serif';g.fillText('¬P(x) ✓',14,55);const f=await new Promise(r=>c.toBlob(r));const d=new DataTransfer();d.items.add(new File([f],'image.png',{type:'image/png'}));(document.activeElement||document.body).dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,500));return 1})()`);

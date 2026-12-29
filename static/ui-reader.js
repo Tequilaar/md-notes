@@ -220,6 +220,14 @@ function draw() {
 }
 function keepFocus() {
   const a = document.activeElement;
+  const live=a?.closest('.live-editor')?.editor;
+  if (live && a.dataset.d) {
+    const k=a.dataset.d, {from,to}=live.selection();
+    return ()=>{
+      const next=document.querySelector(`[data-d="${CSS.escape(k)}"]`)?.closest('.live-editor')?.editor;
+      if (next && (next!==live||!a.matches(':focus'))) next.focus(Math.min(from,next.value.length),Math.min(to,next.value.length));
+    };
+  }
   if (!a || !/^(TEXTAREA|INPUT)$/.test(a.tagName) || !a.dataset.d) return () => {};
   const k = a.dataset.d, s = a.selectionStart, e = a.selectionEnd;
   return () => { const b = document.querySelector(`[data-d="${CSS.escape(k)}"]`); if (b && b !== document.activeElement) { b.focus({ preventScroll: true }); try { b.setSelectionRange(s, e); } catch (x) { /* 不支持就算了 */ } } };

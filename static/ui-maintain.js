@@ -1,6 +1,8 @@
 /* 只维护已核对的 v2。表单始终持有打开时的段、偏移和版本，提交交给统一服务。 */
 import { S, R, h, btn, toCP, fromCP, composing, newId, toast } from './ui-base.js';
 
+import { inline } from './ui-inline.js';
+
 let ui, active;
 const questions = ['single','synthesis'];
 const editable = [...questions,'method','entry','point','answer','attempt'];
@@ -16,7 +18,7 @@ const tip = s => h('p.m-tip',{},s);
 
 function snapshot(key) {
   const {structure:v, parts, comments, stamp} = S.doc;
-  if (!S.edit || S.masked || active || v?.schema!=='v2') return;
+  if (!S.edit || S.masked || active || S.live || v?.schema!=='v2') return;
   const objects = new Map(), keys = new Map();
   for (const p of parts) {
     const obj = v.by_key[p.key];
@@ -130,29 +132,23 @@ function dialog(ctx,title,action,submit,destructive=false) {
   return {pane,save,cancel,open(fn){read=fn;show();}};
 }
 
-export function compare(key,sel) {
+export function compare(key,sel,body,at) {
   if (!editable.includes(S.doc.structure?.by_key?.[key]?.kind)) return;
   const c=snapshot(key);
   if (!c) return;
   const {x}=c, {raw}=x.p;
   const [a,z]=bounds(x), start=sel?.s??a, end=sel?.e??z;
   if (sel?.more || start<a || end>z || start>=end) return toast('请选中同一段正文里的字，保留标题和编号');
+  if (!sel) return inline(c,a,z,body,at);
   const expected=raw.slice(start,end), tx=area('replacement',expected);
-  const d=dialog(c,sel?'局部编辑':'整段编辑','range_edit','保存');
-  const grid=h('div.m-grid'), draft=h('section.m-draft',{},field(sel?'替换为':'修改正文',tx));
-  let orig;
-  if (sel) {
-    orig=h('pre',{},raw.slice(a,start),h('mark',{},expected),raw.slice(end,z));
-    grid.append(h('section.m-source',{},h('b',{},'原文'),orig));
-  } else grid.classList.add('m-whole');
-  grid.append(draft);
-  d.pane.append(grid);
-  tx.oninput=preview(sel?draft:grid,()=>raw.slice(a,start)+tx.value+raw.slice(end,z));
+  const d=dialog(c,'局部编辑','range_edit','保存');
+  const draft=h('section.m-draft',{},field('替换为',tx));
+  const orig=h('pre',{},raw.slice(a,start),h('mark',{},expected),raw.slice(end,z));
+  d.pane.append(h('div.m-grid',{},h('section.m-source',{},h('b',{},'原文'),orig),draft));
+  tx.oninput=preview(draft,()=>raw.slice(a,start)+tx.value+raw.slice(end,z));
   d.open(()=>({unit:key,start:toCP(raw,start),end:toCP(raw,end),expected,replacement:tx.value}));
-  if (sel) {
-    const mark=orig.querySelector('mark');
-    orig.scrollTop=mark.offsetTop-orig.offsetTop-orig.clientHeight/3;
-  }
+  const mark=orig.querySelector('mark');
+  orig.scrollTop=mark.offsetTop-orig.offsetTop-orig.clientHeight/3;
 }
 
 function extract(key,sel) {

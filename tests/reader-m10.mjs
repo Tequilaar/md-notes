@@ -134,29 +134,33 @@ try{
     assert.equal(read(),rich.replace('位置 |','终点坐标 |'));
     await restored(id,Q);await undo(rich);
     await edit(Q+'/我的做法');
-    assert.ok(await ev('document.querySelector(".m-preview img")?.naturalWidth>0'));
-    await cancel();
+    assert.equal(await b.buffer(),image);
+    await b.editText('说明\n'+image);
+    await wait('document.querySelector(".live-image img")?.naturalWidth>0');
+    await click('.live-cancel');await click('.live-discard');
   },rich);
   await scene('另一窗口改文，拒绝旧版本并留下输入与最新原文',async()=>{
     await enable();await edit(Q);
-    await fill('replacement','Start at 8. Move two places left.');
+    await b.editText('Start at 8. Move two places left.');
     const newer=book.replace('Start at 3','Start at 7');
     fs.writeFileSync(file,newer);
-    await click(submit);
-    await wait('document.querySelector("#maintain .m-error")?.innerText.includes("Start at 7")');
+    await click('.live-save');
+    await wait('document.querySelector(".live-error")?.textContent.includes("Start at 7")');
+    await click('.live-error summary');
     const conflict='Failed to load resource: the server responded with a status of 409 (Conflict) http://127.0.0.1:'+b.port+'/api/v2/maintain';
     assert.deepEqual(b.errs,[conflict],'只允许本场景主动触发的一次过期写入拒绝');
     b.errs.shift();
-    assert.match(await body(info),/Start at 7/);
-    assert.match(await value('replacement'),/Start at 8/);
-    assert.equal(read(),newer);await shot('06-conflict');await cancel();
+    assert.match(await body('.live-error'),/Start at 7/);
+    assert.match(await b.buffer(),/Start at 8/);
+    assert.equal(read(),newer);await shot('06-conflict');await click('.live-cancel');await click('.live-discard');
   },book,true);
   await scene('去掉中间的重复公式，批注不跟末条走',async()=>{
     const src=fixture('repeated'),id=await note(P,'$g(t)=t+123$');
     await enable();await edit(P);
-    const old=await value('replacement');
-    await fill('replacement',old.replace(/^> - 乙.*\n/m,''));
-    await save();
+    const old=await b.buffer();
+    await b.editText(old.replace(/^> - 乙.*\n/m,''));
+    await click('.live-save');
+    await wait('!document.querySelector(".live-editor")');
     assert.equal(read(),src.replace(/^> - 乙.*\n/m,''));
     assert.ok(['unsure','deleted'].includes((await thread(id)).pos.st));
     await undo(src);await restored(id,P);
@@ -309,7 +313,7 @@ try{
   });
   for(const name of ['legacy','plain'])await scene(name+' 保留原编辑器',async()=>{
     await enable();assert.equal(await count('.m-more'),0);
-    await click('.pt>.hd .tools button.e','编辑');assert.ok(await see('.ed textarea'));
+    await click('.pt>.hd .tools button.e','编辑');assert.ok(await see('.ed .cm-content'));
     await click('.ed button','取消');assert.equal(read(),fixture(name));
   },fixture(name));
   assert.deepEqual(b.errs,[]);

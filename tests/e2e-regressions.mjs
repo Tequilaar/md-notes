@@ -25,7 +25,7 @@ export async function regressions({
     }
     await click('[data-k="L-02"] > .hd .tools button', '批注'); await sleep(150); await composeKey('.card.new textarea', 'Escape', '229'); await sleep(100);
     check('空的批注：取消候选字的那一下 Esc 不把它收走', await ev(`!!document.querySelector('.card.new')&&document.activeElement.tagName==='TEXTAREA'`)); await key('Escape'); check('平常的 Esc 照旧收走', await ev(`!document.querySelector('.card.new')`));
-    await editing(true); await click('[data-k="L-02"] > .hd .tools button', '编辑'); await sleep(300); await composeKey('.ed textarea', 'Escape', '229'); await sleep(100); check('编辑框：组字时的 Esc 不关掉它', await ev(`!!document.querySelector('.ed textarea')`)); await key('Escape'); await editing(false);
+    await editing(true); await click('[data-k="L-02"] > .hd .tools button', '编辑'); await sleep(300); await composeKey('.ed .cm-content', 'Escape', '229'); await sleep(100); check('编辑框：组字时的 Esc 不关掉它', await ev(`!!document.querySelector('.ed .cm-content')`)); await key('Escape'); await editing(false);
   });
 
   await step('exportlate', async () => {                      /* 导出要等一会儿：等的时候表单收起来了，没做成也要说 */
@@ -134,20 +134,20 @@ export async function regressions({
     await ev(`[...document.querySelectorAll('#rv button')].find(b=>b.textContent.startsWith('必抄')).click()`); await sleep(500); check('组着字点「必抄」：不定，说先把字打完，不说工具改不对', b.read() === t0 && (await toastInner()).includes('先把正在打的字打完') && !(await toastInner()).includes('改不对'), await toastInner());
     await b.send('Input.insertText', { text: '这' }); await sleep(150); await click('#rv button', '必抄'); await sleep(700); check('打完再点：定了', await labOf('L-02') === '必抄' && (await toastInner()).includes('L-02：必抄'), await toastInner());
     /* 这一条正开着编辑框 */
-    await load3('编辑着'); await editing(true); await click('[data-k="L-02"] > .hd .tools button', '编辑'); await sleep(300); await ev(`(()=>{const t=document.querySelector('.ed textarea');t.setSelectionRange(t.value.length,t.value.length)})()`); await type('补一句。'); await openBar(); await click('#rv button', '必抄'); await sleep(600);
-    check('编辑框里的字还在，标签那一行换成了新的', await ev(`(v=>v.endsWith('补一句。')&&v.includes('标签：必抄')&&!v.includes('标签：待定'))(document.querySelector('.ed textarea').value)`), await ev(`document.querySelector('.ed textarea').value`));
+    await load3('编辑着'); await editing(true); await click('[data-k="L-02"] > .hd .tools button', '编辑'); await sleep(300); await ev(`(()=>{const t=document.querySelector('.live-editor').editor;t.focus(t.value.length)})()`); await type('补一句。'); await openBar(); await click('#rv button', '必抄'); await sleep(600);
+    check('编辑框里的字还在，标签那一行换成了新的', await ev(`(v=>v.endsWith('补一句。')&&v.includes('标签：必抄')&&!v.includes('标签：待定'))(document.querySelector('.live-editor').editor.value)`), await ev(`document.querySelector('.live-editor').editor.value`));
     await click('.ed .row button', '保存'); await sleep(600); check('保存：不说有冲突，字和标签都在', await ev(`!document.querySelector('.ed')`) && b.read().includes('补一句。') && await labOf('L-02') === '必抄', await text('.ed .msg'));
     await click('[data-k="L-02"] > .hd .tools button', '编辑'); await sleep(300); await type('甲'); b.api('/api/save', { f: fid(), unit: 'L-02', base: (await b.doc()).parts.find(p => p.key === 'L-02').hash, text: (await b.doc()).parts.find(p => p.key === 'L-02').raw.replace('每个量词都要变。', '别处改的。') }); await sleep(400); await ev('__mdnote.refresh()'); await sleep(400); await click('.ed .row button', '保存'); await sleep(500);
     check('别处改的是正文：照旧说有冲突，不悄悄盖掉', (await text('.ed .msg')).includes('刚刚被别处改过') && b.read().includes('别处改的。'), await text('.ed .msg')); await click('.ed button', '放弃我写的'); await sleep(200);
     /* 表格里一行的标签，和原来没写标签的条目：也一样 */
     await loadText('编辑着 行', '---\nformat: cheatsheet-v1\n---\n# 小抄\n\n## A · 甲\n\n### A-01 有表格\n标签：必抄\n\n| 名称 | 标签 |\n|---|---|\n| 甲 | 待定 |\n| 乙 | |\n\n### A-02 没写标签\n直接是正文。\n'); await editing(true);
     for (const [k, body, want] of [['A-01', { row: 5, value: '可删' }, '| 甲 | 可删 |'], ['A-02', { value: '必抄' }, '### A-02 没写标签\n标签：必抄\n\n直接是正文。补一句。']]) {
-      await click(`[data-k="${k}"] > .hd .tools button`, '编辑'); await sleep(300); await ev(`(()=>{const t=document.querySelector('.ed textarea');t.setSelectionRange(t.value.length,t.value.length)})()`); await type('补一句。');
+      await click(`[data-k="${k}"] > .hd .tools button`, '编辑'); await sleep(300); await ev(`(()=>{const t=document.querySelector('.live-editor').editor;t.focus(t.value.length)})()`); await type('补一句。');
       const r = await b.api('/api/label', { f: fid(), unit: k, ...body }); await ev('__mdnote.refresh()'); await sleep(400); await click('.ed .row button', '保存'); await sleep(600);
       check(`${k}：编辑的时候标签改了，保存不算冲突`, r.ok && await ev(`!document.querySelector('.ed')`) && b.read().includes(want) && b.read().includes('补一句。'), [r.error, b.read().slice(-160)]);
     }
     /* 没写标签的条目：编辑的时候定了标签，又撤销了 */
-    const N = '---\nformat: cheatsheet-v1\n---\n# 小抄\n\n## A · 甲\n\n### A-01 有表格\n标签：必抄\n\n| 名称 | 标签 |\n|---|---|\n| 甲 | 待定 |\n| 乙 | |\n| 甲 | 待定 |\n\n### A-02 没写标签\n直接是正文。\n\n### A-03 也没写\n\n空一行的正文。\n', atEnd = `(()=>{const t=document.querySelector('.ed textarea');t.setSelectionRange(t.value.length,t.value.length)})()`, val = () => ev(`document.querySelector('.ed textarea').value`);
+    const N = '---\nformat: cheatsheet-v1\n---\n# 小抄\n\n## A · 甲\n\n### A-01 有表格\n标签：必抄\n\n| 名称 | 标签 |\n|---|---|\n| 甲 | 待定 |\n| 乙 | |\n| 甲 | 待定 |\n\n### A-02 没写标签\n直接是正文。\n\n### A-03 也没写\n\n空一行的正文。\n', atEnd = `(()=>{const t=document.querySelector('.live-editor').editor;t.focus(t.value.length)})()`, val = () => ev(`document.querySelector('.live-editor').editor.value`);
     await loadText('编辑着 撤销', N); await editing(true);
     for (const k of ['A-02', 'A-03']) {
       await click(`[data-k="${k}"] > .hd .tools button`, '编辑'); await sleep(300); await ev(atEnd); await type('补一句。'); const v0 = await val(), f0 = b.read();
@@ -156,7 +156,7 @@ export async function regressions({
       check(`${k}：接着保存，不说有冲突，标签没有写回去`, await ev(`!document.querySelector('.ed')`) && b.read() === f0.replace(k === 'A-02' ? '直接是正文。' : '空一行的正文。', x => x + '补一句。'), [await text('.ed .msg'), b.read().slice(-160)]);
     }
     /* 表格里有两行一模一样，编辑框里删掉了一行：分不清改的是哪一行，不能替你改另一行 */
-    await click('[data-k="A-01"] > .hd .tools button', '编辑'); await sleep(300); await ev(`(()=>{const t=document.querySelector('.ed textarea');t.value=t.value.replace('| 甲 | 待定 |\\n| 乙','| 乙');t.dispatchEvent(new Event('input'))})()`); const w0 = await val();
+    await click('[data-k="A-01"] > .hd .tools button', '编辑'); await sleep(300); await b.editText((await b.buffer()).replace('| 甲 | 待定 |\n| 乙','| 乙')); const w0 = await val();
     const dup = await b.api('/api/label', { f: fid(), unit: 'A-01', row: 5, value: '必抄' }); await ev('__mdnote.refresh()'); await sleep(400); check('两行一模一样：正在改的字不动', dup.ok && await val() === w0 && !w0.includes('必抄 |'), [dup.error, w0, await val()]);
     const f1 = b.read(); await click('.ed .row button', '保存'); await sleep(500); check('保存时照旧说有冲突，两份都给看', (await text('.ed .msg')).includes('刚刚被别处改过') && b.read() === f1, await text('.ed .msg')); await click('.ed button', '放弃我写的'); await sleep(200);
     /* 卡片上写了退回的原因，按的是下面那一条上的「退回」 */

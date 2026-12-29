@@ -1,10 +1,11 @@
+import { mount } from './ui-live.js';
 import { compare, localActions } from './ui-maintain.js';
-import { R, LABELS, stage, docEl, side, pop, tray, toc, S, slim, h, btn, toCP, partOf, composing, newId, toast } from './ui-base.js';
+import { R, stage, docEl, side, pop, tray, toc, S, slim, h, btn, toCP, partOf, composing, newId, toast } from './ui-base.js';
 import { done, call, drawn, use, act, sayErr, run, draft, sent, open, finishComposition, refresh } from './ui-session.js';
 import { menuEl, closeMenu, onMenuButton, modifier, shortcut } from './ui-bar.js';
 import { hostFor, unitFor } from './ui-structure.js';
 import { openPeek } from './ui-peek.js';
-import { nodes, isItem, isKind, draws, draw, here, folds, setFold, reveal, goto, showToc, jump, labelMenu } from './ui-reader.js';
+import { nodes, isItem, isKind, draw, here, folds, setFold, reveal, goto, showToc, jump, labelMenu } from './ui-reader.js';
 import { ATOM, source, cards, row, syncCards, grow, once, saveNew, saveReply, later, layout, hot, under, pick } from './ui-cards.js';
 
 /* ---------------------------------------------------------------- 选中 → 批注 */
@@ -34,6 +35,7 @@ const mark = async sel => {
 };
 const unmark = async sel => { const m = marked(sel); getSelection().removeAllRanges(); hidePop(); if (m) run('/api/remove', { to: m.id }, () => toast('标记去掉了', '撤销', () => run('/api/unremove', { to: m.id }))); };
 function tidy(e) {                                         /* 拖出了纸的边缘：选区收回到这一行的行首或行尾 */
+  if (e.target.closest?.('.live-editor') || document.activeElement?.closest('.live-editor')) return;
   const s = getSelection(), o = docEl.getBoundingClientRect(), x = Math.max(o.left + 34, Math.min(e.clientX, o.right - 36));
   if (!S.doc || s.isCollapsed || !docEl.contains(s.anchorNode) || (e.clientX >= o.left && e.clientX <= o.right) || !document.caretRangeFromPoint) return;
   const r = document.caretRangeFromPoint(x, e.clientY);
@@ -41,6 +43,7 @@ function tidy(e) {                                         /* 拖出了纸的边
 }
 function probe() {
   if (S.masked) return;
+  if (S.live || document.activeElement?.closest('.live-editor')) return hidePop();
   const s = getSelection();
   if (!S.doc || !s.rangeCount || s.isCollapsed) return hidePop();
   const r = s.getRangeAt(0);
@@ -114,6 +117,7 @@ function restore(k, old) {
 function copy(t) { navigator.clipboard.writeText(t).then(() => toast('已复制'), () => toast('没能复制，请再点一次')); }
 function setEdit(on, quiet) {
   // 旧稿留下的草稿不能替新版开编辑，也不能在关闭新版编辑时被清掉。
+  if (!on && S.live && !S.live.leave()) return;
   if (quiet && S.doc?.structure) on = false;
   if (!on && !quiet && !S.doc?.structure) {
     const left = S.doc.parts.find(p => { const x = S.drafts['p:' + p.key]; return x && x.text !== p.raw.trimEnd() && x.text !== x.raw; }), form = Object.keys(S.drafts).find(k => k.startsWith('add:') && !orphan(k) && (S.drafts[k].title || S.drafts[k].text || '').trim());
@@ -133,16 +137,10 @@ function edit(k, at) {
   if (!S.drafts['p:' + k]) draft('p:' + k, { text: p.raw.trimEnd(), raw: p.raw.trimEnd(), base: p.hash });
   S.folds[k] = false;                                      /* 收着的题目、解答：先展开，不然看不到编辑框 */
   draw();
-  const t = nodes.get(k).bd.querySelector('textarea');
-  t.focus({ preventScroll: true });
-  if (at === undefined) return;
-  t.setSelectionRange(at, at);
-  setTimeout(() => { const n = t.value.split('\n').length, y = t.getBoundingClientRect().top + t.offsetHeight * t.value.slice(0, at).split('\n').length / n; if (y < 90 || y > innerHeight - 60) scrollBy(0, y - innerHeight * .4); }, 30);
+  nodes.get(k).bd.querySelector('.live-editor')?.editor.focus(at);
 }
 function editor(p, x) {
-  const k = 'p:' + p.key, id = S.id, msg = h('span.msg'), pv = h('div.pv');
-  let tm = 0;
-  const show = () => { const r = R.part(t.value, { f: S.id, level: p.level, label: isItem(p) ? (LABELS.find(l => new RegExp('^标签[：:][ \\t]*' + l + '[ \\t]*$', 'm').test(t.value.split('\n').slice(1, 4).join('\n'))) || '待定') : '', refs: S.refs }); pv.innerHTML = r.body; pv.querySelectorAll('[data-s]').forEach(e => { delete e.dataset.s; }); draws(pv); };
+  const k = 'p:' + p.key, id = S.id;
   const end = () => { draft(k, null); draw(); };
   const save = () => once(k, async () => {
     if (S.id !== id) return; const n = drawn;
@@ -159,12 +157,21 @@ function editor(p, x) {
     }
     layout();
   });
-  const t = h('textarea', { 'data-d': k, value: x.text, spellcheck: 'false', 'aria-label': '编辑 ' + (p.title || '开头'),
-    oninput: () => { draft(k, { text: t.value }); grow(t); layout(); clearTimeout(tm); tm = setTimeout(() => { show(); layout(); }, 260); },
-    onkeydown: e => { if (composing(e)) return; if (e.key === 'Enter' && (modifier(e) || e.ctrlKey)) { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); if (t.value === p.raw.trimEnd()) end(); else msg.textContent = '还没保存。要放弃请点「取消」'; } } });
-  const row = h('div.row', {}, btn('保存', save, 'main'), btn('取消', () => { const old = S.drafts[k]; end(); if (old.text !== p.raw.trimEnd()) toast('已放弃修改', '找回来', () => restore(k, old)); }), h('kbd', {}, `${shortcut}↩ 保存`), msg);
-  setTimeout(() => { grow(t); show(); layout(); }, 0);
-  return h('div.ed', {}, t, row, pv);
+  const t = mount({
+    key:k, text:x.text, label:'编辑 '+(p.title||'开头'), save,
+    change:text=>draft(k,{text}),
+    escape:()=>{
+      if (t.value===p.raw.trimEnd()) end();
+      else msg.textContent='还没保存。要放弃请点「取消」';
+    },
+    cancel:()=>{
+      const old=S.drafts[k];
+      end();
+      if (old.text!==p.raw.trimEnd()) toast('已放弃修改','找回来',()=>restore(k,old));
+    }
+  });
+  const {root,row,msg}=t;
+  return root;
 }
 function addForm(kind, unit) {
   const k = `add:${kind}:${unit}`;
@@ -236,6 +243,8 @@ function placeForm(k) {
 async function upload(file) { return (await call('/api/image?f=' + S.id, file, true)).path; }
 const picks = dt => [...(dt && dt.files || [])].filter(f => /^image\//.test(f.type) || /\.(heic|heif|png|jpe?g|gif|webp)$/i.test(f.name));
 async function images(files, target, sel) {
+  const live=target?.closest?.('.live-editor');
+  if (live) return live.editor.paste(files,upload);
   const t = target && target.closest && target.closest('textarea[data-d]'), id = S.id;
   if (target?.closest?.('#maintain') || (S.doc?.structure && !S.masked && !sel && !t))
     return toast('请先选中正文或打开批注，再贴图片');
@@ -283,7 +292,7 @@ async function put(path, blk) {
     done(ex ? `图片放进了 ${ex} 的「我的做法」` : '图片放好了', j.undo_id);
   } catch (e) { sayErr(e); if (!e.away) hold(path); }
 }
-const inField = t => t && t.closest && t.closest('textarea,input');
+const inField = t => t && t.closest && t.closest('textarea,input,[contenteditable]');
 
 export { hidePop, probe, compose, homeOf, orphan, restore, copy, setEdit, edit, editor, addForm, placeForm, images, drop, inField };
 
@@ -341,18 +350,31 @@ export function initEditor({on}) {
     if (S.doc.structure) {
       if (S.ime || S.move || S.tray || e.target.closest('select,summary,[contenteditable]')) return;
       const body = e.target.closest('.bd'), host = body && hostFor(body);
-      if (host) compare(unitFor(host));
+      if (host) {
+        const sel=getSelection(), range=sel.rangeCount&&sel.getRangeAt(0);
+        const pos=range && body.contains(range.startContainer) && !range.collapsed ? source(range) : null;
+        compare(unitFor(host),null,body,pos?.s);
+      }
       return;
     }
     const s = getSelection(), sel = s.rangeCount && !s.isCollapsed ? source(s.getRangeAt(0)) : null;
     if (sel) edit(sel.unit, sel.s);
   });
+  for (const name of ['paste','drop']) on(document,name,e=>{
+    if (!e.target.closest?.('.live-editor')) return;
+    const data=e.clipboardData||e.dataTransfer;
+    if (!data?.files.length) return;
+    e.preventDefault();e.stopPropagation();
+    const files=picks(data);
+    if (files.length) images(files,e.target,null);
+  },true);
   on(document, 'beforepaste', e => { if (S.doc && !inField(e.target)) e.preventDefault(); });      /* Safari：没点输入框时也允许粘贴 */
   on(document, 'paste', e => {
     if (S.masked) {
       if (e.clipboardData?.files.length) e.preventDefault();
       return;
     }
+    if (e.target.closest?.('.live-editor')) return;
     const f = picks(e.clipboardData);
     if (!S.doc || !f.length) return;
     e.preventDefault();

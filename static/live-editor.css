@@ -1,0 +1,58 @@
+/* 正文区沿用同一张纸的字色和宽度。预览只存在于编辑器内部。 */
+@media screen {
+  .live-original { display:none !important; }
+  .ed.live-editor {
+    --live-rule:color-mix(in srgb,var(--accent) 32%,var(--line));
+    position:relative; min-width:0; color:var(--text); background:var(--group);
+    border-radius:12px; border:1px solid var(--line); margin:5px 0 12px;
+    box-shadow:0 1px 5px var(--hair); font:15px/1.7 var(--font);
+  }
+  .live-editor:focus-within { border-color:var(--live-rule); }
+  .live-editor .cm-editor { border-radius:11px 11px 0 0; min-height:84px; }
+  .live-editor .cm-editor.cm-focused { outline:none; }
+  .live-editor .cm-editor .cm-scroller {
+    font:inherit; line-height:1.75; overflow:auto; max-height:min(65vh,720px);
+    scrollbar-gutter:stable; overscroll-behavior:contain;
+  }
+  .live-editor .cm-content { padding:13px 0; caret-color:var(--accent); min-width:0; }
+  .live-editor .cm-line { padding:0 17px; overflow-wrap:anywhere; }
+  .live-editor .cm-line.cm-activeLine { background:var(--fresh); box-shadow:inset 2px 0 var(--accent); }
+  .live-editor .cm-line.live-quote { border-left:3px solid var(--live-rule); margin-left:16px; padding-left:11px; }
+  .live-editor .cm-line.live-code { background:var(--hover); font:13.5px/1.75 var(--mono); }
+  #doc .live-editor .live-code pre { margin:2px 17px; font:13.5px/1.75 var(--mono); }
+  .live-editor.as-source .cm-content { font:14px/1.8 var(--mono); }
+  .live-editor .live-link { color:var(--accent); text-decoration:underline; text-underline-offset:3px; }
+  .live-editor .live-bullet { color:var(--accent); font-weight:600; padding-right:4px; }
+  .live-editor .live-heading { font-weight:650; line-height:1.55; }
+  .live-editor .live-h1 { font-size:1.5em; }
+  .live-editor .live-h2 { font-size:1.28em; }
+  .live-editor .live-h3 { font-size:1.12em; }
+  .live-editor .live-display,.live-editor .live-table {
+    display:block; max-width:100%; overflow:auto; padding:6px 17px; white-space:normal;
+  }
+  .live-editor .katex-display { margin:5px 0; }
+  .live-editor .katex { font-size:1.1em; }
+  .live-editor .live-bad { color:var(--red); background:var(--err-bg); border-radius:4px; }
+  /* CodeMirror 在行内组件两侧放零宽光标占位，不能套用正文插图的块样式。 */
+  #doc .live-editor img.cm-widgetBuffer { display:inline; margin:0; width:0; height:1em; cursor:text; }
+  .live-editor .live-image { display:inline-block; max-width:100%; vertical-align:middle; }
+  #doc .live-editor .live-image img { max-height:218px; max-width:min(100%,520px); margin:0; object-fit:contain; }
+  #doc .live-editor .live-table table { width:100%; line-height:1.6; }
+  #doc .live-editor .live-table :is(th,td) { padding:6px 12px; }
+  #doc .live-editor .live-table th { background:var(--hover); }
+  .live-editor .live-confirm,.ed.live-editor .live-footer {
+    display:flex; align-items:center; gap:9px; flex-wrap:wrap;
+    padding:9px 13px; margin:0; background:var(--hover);
+    border-top:1px solid var(--hair); border-radius:0 0 11px 11px;
+  }
+  .live-editor .live-confirm { background:var(--warn-bg); font-size:13px; }
+  .live-editor .live-confirm[hidden] { display:none; }
+  .live-editor .live-discard { color:var(--red); }
+  .live-editor .live-mode { margin-left:auto; color:var(--accent); }
+  .live-editor .live-error:not(:empty) { font:13px/1.6 var(--font); padding:9px 14px; }
+  .live-editor .live-fallback { font-size:12px; color:var(--text2); }
+  .live-editor textarea { width:100%; resize:vertical; max-height:60vh; }
+}
+@media print {
+  .live-editor { display:none !important; }
+}

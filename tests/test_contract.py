@@ -47,7 +47,7 @@ MODULES = tuple(sorted(p.stem for p in ROOT.glob("mdnote*.py")))
 
 def scripts():
     return [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "static").rglob("*.js"))
-            if not set(p.parts).intersection({"katex", "markdown-it"})]
+            if not set(p.parts).intersection({"katex", "markdown-it", "codemirror"})]
 
 
 def app_source():
@@ -76,7 +76,7 @@ def tracked() -> list:
     git = shutil.which("git")
     r = subprocess.run([git, "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"], capture_output=True) if git else None
     names = r.stdout.decode().split("\0") if r and r.returncode == 0 and r.stdout else [str(p.relative_to(ROOT)) for p in ROOT.rglob("*") if p.is_file()]
-    skip = ("static/katex/", "static/markdown-it/", "app/build.noindex/", ".git/")
+    skip = ("static/katex/", "static/markdown-it/", "static/codemirror/", "app/build.noindex/", ".git/")
     return [n for n in names if n and not n.startswith(skip) and "__pycache__" not in n and (ROOT / n).is_file()]
 
 

@@ -93,12 +93,19 @@ async function photo(name){
 try {
   await scene('连续整卡、取消、重开与单次写入',async()=>{
     await enter();
+    // 并发运行时保存可能慢于鼠标间隔，等本次写入结束再读状态或取下一张卡的坐标。
+    const paint=async selector=>{
+      await click(selector);
+      await wait('!'+S+'.study.collect.pending');
+    };
     for(const [ch,value] of [['must','must'],['maybe','maybe'],['skip','skip'],['clear','none']]){
-      await brush(ch);await click(badge(P));
+      await brush(ch);await paint(badge(P));
       assert.equal((await card(P)).effective,value);
       assert.ok(await see('#collect-tools'));
     }
-    await brush('maybe');await click(bd(P)+' li');await click(badge('A1-02'));
+    await brush('maybe');await paint(bd(P)+' li');
+    assert.equal((await card(P)).choice,'maybe');
+    await paint(badge('A1-02'));
     assert.equal((await card('A1-02')).effective,'maybe');
     assert.deepEqual(events().map(e=>e.choice),['must','maybe','skip',null,'maybe','maybe']);
     await b.go(b.cli(['open','--no-browser',file]).trim());
