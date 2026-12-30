@@ -20,8 +20,15 @@ import { hidePop, probe, compose, images, drop, inField } from './ui-editor.js';
 const cleanups = [];
 const clean = fn => cleanups.push(fn);
 function on(target, type, fn, options) {
-  target.addEventListener(type, fn, options);
-  clean(() => target.removeEventListener(type, fn, options));
+  // 导览内的选字、按键和粘贴只交给示例，不能触发背后文档的批注或收录。
+  const listener = target===document || target===window || target===docEl ? e => {
+    if (e.target?.closest?.('[data-guide]')) return;
+    // 弹窗里切换步骤后，焦点可能暂时落到 body。
+    if ((e.target===document.body || e.target===document) && document.getElementById('guide-window')?.open) return;
+    fn(e);
+  } : fn;
+  target.addEventListener(type, listener, options);
+  clean(() => target.removeEventListener(type, listener, options));
 }
 function resize(node, fn) {
   const observer = new ResizeObserver(fn);

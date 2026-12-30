@@ -2,6 +2,7 @@ import { blockMenu } from './ui-blocks.js';
 import { warning } from './ui-structure.js';
 import { practiceMenu } from './ui-practice.js';
 import { decisions } from './ui-approval.js';
+import { showGuide } from './ui-guide.js';
 import { esc, LABELS, $, VERSION, GUIDE, bar, notice, toc, WHO, S, h, btn, toast } from './ui-base.js';
 import { undo, call, run, draft, flush, OLD, open, refresh, off, stale, home, pickFile } from './ui-session.js';
 import { draw, foldAll, goto, showToc, filter, countOn } from './ui-reader.js';
@@ -117,7 +118,8 @@ function moreMenu(at) {
     h('hr'),
     item('导出…', () => exportForm(at), '做成一个自己就能看的 .html，能发给别人、在手机上看、打印'),
     item((d.strict ? '✓ ' : '') + '先同意再改', () => run('/api/mode', { strict: !d.strict }, () => toast(d.strict ? '已关掉：别的程序改了文件，这里会直接显示新内容' : '已打开：别的程序改了文件，会先问你')), d.strict ? 'AI 直接改了文件时，这里仍显示你认可的版本并问你' : '现在：文件被别的程序改了，会直接显示新内容'),
-    VERSION && h('hr'), VERSION && h('div.none.ver', {}, 'MD 批注 ' + VERSION),
+    h('hr'), item('新手导览', () => showGuide(at)),
+    VERSION && h('div.none.ver', {}, 'MD 批注 ' + VERSION),
   ]);
 }
 /* 导出：只读。服务把一个 .html 写进数据文件夹的 exports，这里只是把几个选项送过去；选项和 mdnote export 的一样 */

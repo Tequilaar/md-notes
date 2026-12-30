@@ -7,6 +7,7 @@ function localPath(url) {
 }
 
 function picture(img, f, path, view) {
+  if (!f) {img.alt='导览中不加载文件图片';return;}
   img.onload = () => { if (img.isConnected) view.requestMeasure(); };
   img.onerror = () => { img.alt = '图片暂时无法显示，点此查看源码'; };
   img.src = '/img?f='+encodeURIComponent(f)+'&p='+encodeURIComponent(path)+'&draft=1';

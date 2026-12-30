@@ -132,6 +132,26 @@ final class T: NSObject, WKNavigationDelegate {
             document.querySelectorAll('#toc [data-special]').length===2 && !document.querySelector('.chip')
           """) as? Bool == true)
         await toolbar()
+        await press("#bar button", "更多")
+        await press(".menu button", "新手导览")
+        check("导览试写与当前文件分开，关闭后还在同一页", await js(#"""
+          const d=__mdnote.S.doc, page=location.href, g=document.querySelector('#guide-window[open]')
+          if (!g) return false
+          const hit=(s,t)=>[...g.querySelectorAll(s)].find(x=>x.textContent.startsWith(t)).click()
+          hit('.guide-demo button','批注')
+          const box=g.querySelector('textarea')
+          box.value='按方向相加'
+          box.dispatchEvent(new Event('input',{bubbles:true}))
+          hit('.guide-demo button','保存')
+          if (!g.innerText.includes('按方向相加')) return false
+          g.querySelector('[data-lesson="2"]').click()
+          hit('.guide-demo button','编辑')
+          for(let i=0;i<50&&!g.querySelector('.cm-content');i++) await new Promise(r=>setTimeout(r,50))
+          const ready=!!g.querySelector('.cm-content')
+          hit('button','回到正文')
+          return ready && !g.open && location.href===page && d.id===__mdnote.S.doc.id &&
+            d.rev===__mdnote.S.doc.rev && !__mdnote.S.live && !document.querySelector('#guide-window')
+          """#) as? Bool == true)
         check("单窗公式和表格随光标展开，组字期间不提交，失焦可复位", await js(#"""
           const $=s=>document.querySelector(s), wait=()=>new Promise(r=>setTimeout(r,60))
           $('#bar .edb').click()

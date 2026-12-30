@@ -1,0 +1,115 @@
+/* 首页的最近文件和文内的临时导览共用一套配色与间距。 */
+@media screen {
+  body:has(#stage.solo) #bar:empty {display:none}
+  #stage.solo {display:block;width:min(100%,1060px);margin:clamp(18px,5vh,64px) auto 40px;padding:0 28px}
+  #stage.solo #doc {width:100%}
+  #doc .home {padding:0}
+  #doc .home>ul {padding:0;margin:6px 0}
+  #doc .home>ul li {margin:0;padding:4px 12px 4px 4px}
+  .guide-recent {margin:30px 0 10px;font-weight:600}
+  .guide-top {display:flex;align-items:center;gap:12px;margin:0 0 23px}
+  .guide-top button {height:35px;padding:0 15px;border-radius:9px;font-weight:500}
+  .guide-brand {display:flex;align-items:center;gap:10px;font-weight:650;font-size:20px;margin-right:auto}
+  .guide-version {font-size:12px;font-weight:500;color:var(--text2);font-variant-numeric:tabular-nums}
+  .guide-icon {position:relative;width:35px;height:35px;border-radius:10px;
+    background:linear-gradient(145deg,#fff,#edf3fb);box-shadow:0 1px 5px #16335e22,inset 0 0 0 1px #162b450c}
+  .guide-icon::before,.guide-icon::after,.guide-icon i {content:"";position:absolute}
+  .guide-icon::before {left:6px;top:8px;width:21px;height:2px;background:#7487a1;
+    box-shadow:0 6px #7487a1,0 12px #7487a1,0 18px #7487a1}
+  .guide-icon i {left:4px;top:12px;background:#ffd32ab0;width:17px;height:6px;border-radius:2px}
+  .guide-icon::after {right:3px;bottom:4px;background:#1673db;width:13px;height:12px;
+    clip-path:polygon(0 0,100% 0,100% 78%,52% 78%,18% 100%,18% 78%,0 78%);border-radius:3px}
+  html:has(#guide-window[open]) {overflow:hidden}
+  #guide-window {padding:22px 26px 26px;width:min(1056px,94vw);max-height:92vh;overscroll-behavior:contain;
+    background:var(--bg);color:var(--text);border:0;border-radius:22px;box-shadow:0 16px 70px #0003}
+  #guide-window::backdrop {background:#121f365c;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+  .guide-page {--blue:#1464bd;--teal:#127366;--river:#cce7f8;--water:#96c9ea;--roads:#fff;
+    --map:#eef5e9;--soft:#f6f8fc;--muted:#5e6876;--surface:#fff;
+    color:var(--text);background:var(--group);border-radius:20px;box-shadow:0 8px 32px #1c33530a,var(--shadow);
+    overflow:hidden;overflow-wrap:anywhere;line-height:1.6;scroll-margin-top:12px}
+  .guide-tabs {display:grid;grid-template-columns:repeat(4,1fr);padding:0 30px;border-bottom:1px solid var(--hair)}
+  .guide-tabs button {display:flex;align-items:center;justify-content:center;gap:9px;height:66px;box-shadow:none;
+    border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--muted);background:none;
+    font-size:14px;font-weight:550;padding:3px 4px 0}
+  .guide-tabs button:hover {background:var(--hover)}
+  .guide-tabs button[aria-current=step] {color:var(--blue);border-color:currentColor}
+  .guide-tabs span {display:grid;place-items:center;width:22px;height:22px;border-radius:50%;
+    font:600 12px var(--font);background:var(--track)}
+  .guide-tabs button[aria-current=step] span {color:var(--surface);background:var(--blue)}
+  .guide-main {padding:32px 38px 28px}
+  .guide-title {font-size:clamp(22px,2.4vw,29px);font-weight:650;line-height:1.36;letter-spacing:-.02em}
+  .guide-intro {color:var(--muted);margin:8px 0 22px}
+  .guide-demo {display:grid;grid-template-columns:minmax(0,1.9fr) minmax(240px,1fr);gap:30px;
+    padding:25px;border:1px solid var(--hair);border-radius:15px;background:var(--soft)}
+  .guide-paper {border:1px solid var(--hair);border-radius:13px;padding:18px 22px 24px;min-width:0;
+    background:var(--surface);box-shadow:0 2px 6px #0e233a08;align-self:start}
+  .guide-paperhead,.guide-actions {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .guide-paperhead {min-height:30px;justify-content:space-between;font-size:17px}
+  .guide-demo button.guide-ink {color:var(--blue);background:var(--fresh);border:none;box-shadow:none;font-weight:550}
+  .guide-demo button.guide-ink:hover {box-shadow:0 0 0 1px var(--blue)}
+  .guide-map {background:var(--map);border-radius:9px;overflow:hidden;margin:13px 0 16px}
+  .guide-map svg {display:block;width:100%;user-select:none;-webkit-user-select:none}
+  .guide-sentence,.guide-question,.guide-edit,.guide-answer {font-size:16px;line-height:1.9}
+  .guide-sentence {cursor:text;user-select:text;-webkit-user-select:text}
+  .guide-sentence mark,#doc .guide-sentence mark {background:var(--mark);color:inherit;
+    border-bottom:2px solid #e6b438;padding:2px 0;cursor:pointer}
+  .guide-aside {align-self:center;min-width:0;font-size:14px}
+  .guide-tip {display:block;font-weight:600;margin:0 0 4px}
+  .guide-help {color:var(--muted)}
+  .guide-help+.guide-tip {margin-top:20px}
+  .guide-note,.guide-proposal,.guide-choice {position:relative;margin:0 0 21px;padding:16px;
+    border-radius:11px;background:var(--surface);box-shadow:var(--shadow);border:1px solid var(--line)}
+  .guide-note {color:var(--note-text);background:var(--note-bg);border-color:var(--note-line);box-shadow:none}
+  .guide-note::before {position:absolute;content:"";right:100%;width:31px;top:50%;border-top:1.5px dashed #c3a254}
+  .guide-quote {border-left:3px solid #dcaf28;padding-left:9px;margin:9px 0;font-size:13px;opacity:.86}
+  .guide-message {white-space:pre-wrap;max-height:180px;overflow:auto}
+  .guide-note textarea {resize:vertical;width:100%;font:inherit;margin:0 0 7px;background:var(--input);
+    color:var(--text);border:1px solid var(--line);border-radius:7px;padding:8px}
+  .guide-note .guide-actions {justify-content:flex-end}
+  .guide-diff>* {display:block;width:fit-content;padding:3px 8px;border-radius:5px}
+  .guide-diff del {background:var(--del-bg);color:var(--del-text)}
+  .guide-diff ins {background:var(--add-bg);color:var(--add-text);margin-top:5px;text-decoration:none}
+  .guide-yes {background:var(--add-text);color:var(--surface);border-color:transparent}
+  .guide-yes:hover {background:var(--add-text);filter:brightness(.93)}
+  .guide-no {color:var(--del-text)}
+  .guide-proposal strong,.guide-choice strong {display:block;margin-bottom:8px}
+  .guide-proposal .guide-actions,.guide-again,.guide-question+button,.guide-answer {margin-top:10px}
+  .guide-choice [role=status] {margin-top:10px;font-size:13px;color:var(--muted)}
+  .guide-choice [aria-pressed=true] {background:var(--fresh);color:var(--blue);border-color:currentColor}
+  .guide-footer {border-top:1px solid var(--hair);padding:18px 38px;display:flex;align-items:center;gap:15px}
+  .guide-footer span {font-size:13px;color:var(--muted);margin-right:auto}
+  .guide-footer .guide-next {border:0;background:#126bdd;font-weight:550;color:white;border-radius:9px;
+    font-size:14px;padding:0 19px;height:37px}
+  .guide-next:hover {filter:brightness(1.09)}
+  @media (prefers-color-scheme:dark) {
+    .guide-page {--blue:#80bcff;--teal:#79e0c3;--river:#233f55;--water:#406588;--roads:#35423f;
+      --map:#253632;--soft:#212126;--muted:#b4bdcb;--surface:#303035}
+  }
+  @media (max-width:850px) {
+    #stage.solo {padding:0 16px}
+    .guide-main {padding:24px}
+    .guide-demo {grid-template-columns:minmax(0,1.6fr) minmax(215px,1fr);gap:18px;padding:16px}
+    .guide-note::before {width:19px}
+    .guide-footer {padding:16px 24px}
+    .guide-choice .guide-actions button {padding:0 8px}
+    #guide-window {padding:14px}
+  }
+  @media (max-width:720px) {
+    .guide-demo {grid-template-columns:minmax(0,1fr);padding:10px;gap:14px}
+    .guide-aside {padding:0 6px 6px}
+    .guide-note::before,.guide-version {display:none}
+    .guide-note,.guide-proposal,.guide-choice {margin-bottom:13px}
+    .guide-paper {padding:12px}
+    .guide-main {padding:18px 14px}
+    .guide-top {gap:6px;margin-bottom:15px;flex-wrap:wrap}
+    .guide-top button {padding:0 9px;font-size:12px;height:32px}
+    .guide-brand {font-size:16px;gap:5px}
+    .guide-tabs {padding:0 6px}
+    .guide-tabs button {flex-direction:column;gap:5px;font-size:12px}
+    .guide-tabs span {height:18px;width:18px;font-size:11px}
+    .guide-intro,.guide-sentence,.guide-question {font-size:14px}
+    .guide-footer {padding:14px;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+    .guide-footer span {flex-basis:100%}
+  }
+}
+@media print {#guide-window,#guide-window::backdrop {display:none!important}}

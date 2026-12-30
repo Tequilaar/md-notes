@@ -32,8 +32,8 @@ export function initLive({on,clean},ui) {
   },true);
 }
 
-export function mount({text,label,key,change,save,cancel,escape=cancel}) {
-  const id=S.id, ctx={f:id,refs:S.refs};
+export function mount({text,label,key,change,save,cancel,escape=cancel,example=false}) {
+  const id=S.id, ctx=example?{f:null,refs:{}}:{f:id,refs:S.refs};
   let view, dead=false, source=false, loading=0, frozen=false;
   const area=h('div.live-area'), msg=h('div.live-error.msg',{role:'status'});
   const confirm=h('div.live-confirm',{hidden:true});

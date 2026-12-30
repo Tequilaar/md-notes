@@ -6,6 +6,7 @@ import { closeReading } from './ui-split.js';
 import { disarm } from './ui-approval.js';
 import { cards, pick } from './ui-cards.js';
 import { homeOf, orphan, setEdit } from './ui-editor.js';
+import { welcome, closeGuide } from './ui-guide.js';
 
 /* 改了正文以后说一声，带一个「撤销」。只留最近一条；更早的在顶栏一次一次往回撤 */
 function done(msg, id = S.doc.undo_id) { $('#toast').querySelectorAll('[data-u]').forEach(e => e.drop()); const e = toast(msg, '撤销', () => undo(id)); e.dataset.u = id; }
@@ -103,6 +104,7 @@ async function open(id, first) {
   saveAt();
   try { j = await call('/api/begin', {f: id}); } catch (e) { return n === opening ? broken(id, e) : undefined; }
   if (n !== opening || (S.live && !S.live.leave())) return;                               /* 等的时候又点了别的文件，或者回了首页：听后点的 */
+  closeGuide();
   closeReading(false);
   S.ime = false; S.wait = null;                            /* 原来的打字框马上就没了，组到一半的字不会再有「组完了」 */
   clearToasts(); S.lastRemoval = null; S.stay = S.home = S.fold = null;
@@ -287,6 +289,7 @@ export async function pickFile() {
 }
 async function home(extra) {
   if (S.live && !S.live.leave()) return;
+  closeGuide();
   closeReading(false);
   stopWatch(); resetPractice({}); opening++; saveAt(); clearToasts(); S.lastRemoval = null; S.id = null; S.doc = null; S.ime = false; S.wait = null; document.title = 'MD 批注'; head(); toc.hidden = true; S.tocSig = ''; notice.textContent = ''; side.textContent = ''; cards.clear(); nodes.clear(); S.shape = ''; bands.textContent = wires.textContent = '';
   stage.classList.add('solo');
@@ -295,12 +298,18 @@ async function home(extra) {
     try { await pickFile(); } finally { pick.disabled = false; }
   }, 'main');
   const list = h('ul', { hidden: true });
-  docEl.replaceChildren(h('div.home', {}, h('h1', {}, 'MD 批注'), extra || h('p', {}, '打开任意一个 Markdown 文件，在这里看、改、批注。'), pick, list));
+  const page=welcome(pick,list,extra);
+  docEl.replaceChildren(page.root);
   try {
     const { files } = await call('/api/files');
+    if (!page.root.isConnected) return;
     list.hidden = !files.length;
+    page.ready(files.length);
     list.append(...files.map(f => h('li', {}, btn('', () => open(f.id), '', { html: `${esc(f.name)}<small>${esc(f.dir)}${f.state === 'missing' ? ' · 找不到这个文件了' : f.state === 'cloud' ? ' · 还在 iCloud' : ''}</small>` }),
-      btn('移出', ev => call('/api/forget', { f: f.id }).then(() => ev.target.closest('li').remove()), 'bare', { title: '只从这张列表里移走，不动文件' }))));
+      btn('移出', ev => call('/api/forget', { f: f.id }).then(() => {
+        ev.target.closest('li')?.remove();
+        if (!list.childElementCount) {list.hidden=true;page.ready(0);}
+      }), 'bare', { title: '只从这张列表里移走，不动文件' }))));
   } catch (e) { toast(e.msg); }
 }
 

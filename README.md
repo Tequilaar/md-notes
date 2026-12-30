@@ -12,7 +12,11 @@ Runs on your own machine only: Python standard library, no network, no account. 
 - 批注、回复和建议写在旁边的一个文件里，只往后加，不改旧的。
 - 只在本机运行：地址是 `http://127.0.0.1:8802/`，别的电脑访问不了，也不联网。你在浏览器里开着的别的网站，也读不到这里的内容。页面用的口令只挡别的网页，挡不住同一台 Mac 上的别的账户：和别人共用一台 Mac 时，你开着它，对方登录着自己的账户也可能读到、改到你的笔记。
 
-**Mac 正式版 1.5**　在 1.4 的二轮练习基础上，新增新版复习稿、并排回看、复测和收录。用 `mdnote --version` 查看已装版本。
+**第一次使用**　首页没有最近文件时，自动显示新手导览。用一段骑行示例练习划词批注、原位编辑、接受或退回模拟 AI 建议，以及给例题做收录标记。无需准备文件，试写的内容随导览关闭而清空。
+
+已经打开笔记时，点「更多」里的「新手导览」。点「回到正文」就能接着读。要开始写自己的笔记，在首页点「打开 MD 文件…」。
+
+![新手导览的划词批注示例](docs/guide.png)
 
 ## 要什么
 
@@ -23,6 +27,10 @@ Runs on your own machine only: Python standard library, no network, no account. 
 - 想让导出顺便做一份 PDF：要有 Google Chrome。没有时照样导出 HTML。导出本身不用另装东西。
 
 ## 安装
+
+**已有 Mac 磁盘镜像**　先保存正在编辑的内容并退出旧版。打开 `.dmg`，双击「安装 MD 批注」，确认后等安装完成。推出镜像，从「应用程序」打开「MD 批注」。安装器用随附源码在本机运行原有安装脚本，需要上面的命令行开发者工具。安装器采用本地临时签名，未经 Apple 公证。
+
+**从 GitHub 源码安装**　在终端运行下面三行。
 
 ```bash
 git clone https://github.com/Tequilaar/md-notes.git
@@ -65,7 +73,7 @@ mdnote open --browser 文件.md      # 这一次用默认浏览器
 mdnote open --no-browser 文件.md   # 什么都不打开，只确认服务在跑并打印地址
 ```
 
-应用窗口最低要 macOS 14。应用有它自己的版本号（现在是 2.0），和工具的版本号分开算，只有 `app/` 变了才改。
+应用窗口最低要 macOS 14。应用有它自己的版本号（现在是 2.1），和工具的版本号分开算，只有 `app/` 变了才改。
 
 ## 页面怎么用
 
@@ -252,6 +260,8 @@ mdnote export 笔记.md --marks -o 别处/笔记.html   # 把我做的标记画�
 
 ## 更新和退回
 
+使用镜像更新时，打开新镜像再运行一次安装器即可。若本机没有源码目录，可以用 `~/.local/lib/md-notes/current/install.sh status` 查看回退点，确认后用 `~/.local/lib/md-notes/current/install.sh rollback` 退回。
+
 ```bash
 cd md-notes
 git pull
@@ -329,6 +339,7 @@ git pull
 | `static/app.js`、`static/ui-*.js` | 页面装配、阅读、批注、审批、编辑、练习和同步 |
 | `static/export.js`、`static/export.css` | 导出时在命令行里运行的那一段 JS（有 Node.js 用它，没有用 macOS 自带的 `jsc`），和导出文件多出来的样式（页边、分几栏这几个数字写在 `mdnote_export.py` 里） |
 | `app/` | 「MD 批注」应用：窗口、菜单、跳转规则，启动和停止服务。功能都在页面和服务里，这里没有。`main.swift` 是应用和菜单，`Tab.swift` 是一个标签页，`Server.swift` 管服务，`Policy.swift` 是跳转规则，`Desk.swift` 是往屏幕上摆东西的那几件事。由 `install.sh` 调用 `app/build.sh` 构建 |
+| `packaging/` | 在 Mac 上用 `packaging/make-dmg.sh 输出目录` 打包当前干净提交（默认保存到下载文件夹），再用 `tests/dmg.sh 镜像路径` 只读挂载，在临时目录验装。支持 Apple 芯片和 Intel。 |
 | `install.sh` | 安装、更新、退回、卸载 |
 
 `mdnote_core.py` 和 `mdnote_ops.py` 会写你的笔记。改了这两个文件，一定用自编的内容跑一遍 `tests/run.sh`；同时改写、认可的版本、撤销、批注第二份补回来这几样都在里面。
