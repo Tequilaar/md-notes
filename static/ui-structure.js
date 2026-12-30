@@ -1,6 +1,8 @@
 /* 只读引用。沿用文内链接和批注选区的现有入口，不另建题目或段落。 */
 import { h, btn, R, S } from './ui-base.js';
 
+export const wholeLabel = unit => S.readRoles.get(unit)?.card ? '批注整卡' : '批注整段';
+
 export function shortIssues(ids) {
   if (!ids?.length) return '';
   return '问题 '+ids.slice(0,3).join('、')+(ids.length>3 ? ' 等' : '');
@@ -125,7 +127,7 @@ function embed(question, part, obj, original, {layout, compose, cardTitle, media
   },'fold method-toggle no',{'aria-label':'通用解法 · '+title,'aria-expanded':String(!inn.hidden)});
   const hd = h('div.method-head',{},toggle,h('strong',{},h('span.no',{},'通用解法 · '),name),cnt,
     h('a.no',{'data-href':'#'+obj.id,'data-original':true,role:'link',tabIndex:0},'跳原方法'),
-    btn('批注',()=>compose({unit:part.key}),'bare no'));
+    btn(wholeLabel(part.key),()=>compose({unit:part.key}),'bare no'));
   const activate = () => {
     if (original.focusedHost !== el) {
       original.focusedHost = el;

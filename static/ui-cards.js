@@ -5,7 +5,7 @@ import { call, drawn, use, act, sayErr, run, draft, sent, refresh, off } from '.
 import { next, menu, item, modifier, shortcut } from './ui-bar.js';
 import { nodes, isItem, sugParts, labelIn, labelRow, chipOf, draws, draw, keepFocus } from './ui-reader.js';
 import { restore } from './ui-editor.js';
-import { hostFor, unitFor, visibleHosts, hostCounts } from './ui-structure.js';
+import { hostFor, unitFor, visibleHosts, hostCounts, wholeLabel } from './ui-structure.js';
 
 function glyphs(leaf) {                                     /* 公式里每个画出来的字，对应 LaTeX 的哪一段 */
   if (leaf._g !== undefined) return leaf._g;
@@ -273,7 +273,7 @@ function own(m, c) {
 const lostNote = (c, d) => c.kind === 'com' && d.anchor && c.s === undefined ? h('div.act', {}, h('span.q', {}, `原来选的是「${(d.anchor.view || d.anchor.quote).slice(0, 80)}」，现在${{ deleted: '被删掉了', unsure: '有好几处像，拿不准是哪处', gone: '所在的段落不在了' }[d.pos.st] || '找不到了'}。`), btn('重新选位置', () => moving(d.id))) : c.kind === 'com' && d.pos.st === 'gone' ? h('div.q', {}, `说的是整段「${d.unit.replace(/ {2}（已删除）$/, '')}」，这一段已经不在了。`, btn('重新选位置', () => moving(d.id))) : null;
 
 const VIEW = {
-  new: (c, d) => [h('div.who', {}, h('span', {}, d.lost ? '原文变了，请重新选位置' : d.s === undefined ? '批注整段' : '新批注'), d.lost ? btn('重新选', () => moving(c.id), 'bare') : null),
+  new: (c, d) => [h('div.who', {}, h('span', {}, d.lost ? '原文变了，请重新选位置' : d.s === undefined ? wholeLabel(d.unit) : '新批注'), d.lost ? btn('重新选', () => moving(c.id), 'bare') : null),
     ...field(c.id, `打字、听写，或 ${shortcut}V 贴图`, () => saveNew(c.id), () => { if (!(S.drafts[c.id].text || '').trim() && !draftTags(c.id).length) { draft(c.id, null); draw(); } else c.el.querySelector('textarea').blur(); }),
     newTags(c),
     h('div.act', {}, btn('保存', () => saveNew(c.id), 'main', { title: '写给自己看的，AI 不会来回答' }), btn('问 AI', () => saveNew(c.id, true), '', { title: '保存，并且要 Claude 或 Codex 回答' }), btn('放弃', () => { const x = S.drafts[c.id]; draft(c.id, null); draw(); if ((x.text || '').trim() || (x.tags || []).length) toast('已放弃', '找回来', () => { draft(c.id, x); draw(); }); }), h('kbd', {}, `${shortcut}↩ 保存`))],
@@ -383,6 +383,14 @@ function layout() {
     if (c.bands.length) { const z = c.bands.at(-1); c.box = { top: c.bands[0].t, f: c.bands[0].l, l: z.l, x: z.r, y: z.b }; }
     else if (first && first.closest(WIDE)) {               /* 选的那几个字滚到框外面去了：线停在框边上 */
       const q = first.closest(WIDE).getBoundingClientRect(); c.box = { top: q.top - o.top, l: q.left - o.left, x: q.right - o.left, y: q.bottom - o.top };
+    } else if (!narrow.matches && ((c.kind === 'com' && c.data.pos.st === 'whole') ||
+        (c.kind === 'new' && c.s === undefined && !c.data.lost))) {
+      // 从本卡右边缘引线。只取子卡之前的高度，长卡也让输入框靠近入口。
+      const q = n.el.getBoundingClientRect(), x = q.right - o.left;
+      const child = n.embeds?.find(host => host.el.offsetHeight)?.el || n.kids;
+      const end = child?.offsetHeight ? child.getBoundingClientRect().top : q.bottom;
+      const y = q.top - o.top + Math.min((end - q.top) / 2, innerHeight / 4);
+      c.box = { top: y - 12, l: x, x, y, edge: true };
     } else {
       let el = at;
       if (c.kind === 'sug' && c.s !== undefined && !first && !tag) { const i = n.bd.querySelector(`ins[data-g="${CSS.escape(c.id)}"]`), ln = partOf(c.unit).raw.slice(0, c.s).split('\n').length - 1; el = i || [...n.bd.querySelectorAll('[data-l]')].reverse().find(x => { const [a, b] = x.dataset.l.split(','); return +a <= ln && ln < +b; }) || at; }
@@ -443,7 +451,7 @@ function layout() {
     }
     if (narrow.matches || c.box.loose) continue;
     const X = side.offsetLeft, m = X - 24, p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    const y = c.bands.length ? c.box.y : c.box.y - 2, x = on && c.bands.length ? c.box.l : c.box.x;
+    const y = c.bands.length || c.box.edge ? c.box.y : c.box.y - 2, x = on && c.bands.length ? c.box.l : c.box.x;
     p.setAttribute('d', `M${x} ${y}H${Math.max(m, c.box.x)}L${X} ${base + c.t + 18}`);
     if (on) p.setAttribute('class', 'on');
     p.dataset.c = c.id;

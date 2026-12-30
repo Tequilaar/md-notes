@@ -389,6 +389,13 @@ final class T: NSObject, WKNavigationDelegate {
         check("⌘Z 去掉刚点的那一次「查过」，更早改的标签不动", z == "有得撤销|查过 1|查过|true|true", z)
         _ = await js("document.querySelector('[data-k=\"L-03\"] > .hd').scrollIntoView({block:'center'})"); await nap(150)
         await press("[data-k=\"L-03\"] > .hd .tools button", "批注"); await press(".card.new .tg", "缺一步")
+        check("整卡批注连到右侧边缘，不划标题", await js(#"""
+          const line=document.querySelector('#wires path.on')
+          const edge=document.querySelector('[data-k="L-03"]').getBoundingClientRect()
+          const a=line.getPointAtLength(0).matrixTransform(line.getScreenCTM())
+          return Math.abs(a.x-edge.right)<1 && a.y>edge.top && a.y<edge.bottom &&
+            !document.querySelector('#bands i.on')
+          """#) as? Bool == true)
         check("新批注里的快捷标签点得上，光标回到打字框", await js("return [...document.querySelectorAll('.card.new .tg')].map(e=>e.textContent+e.getAttribute('aria-pressed')).join()+'|'+document.activeElement.tagName") as? String == "找不到false,看不懂false,缺一步true|TEXTAREA")
         await press(".card.new button", "保存"); await nap(250)
         await press(".card.com.on .tg", "看不懂"); await nap(250)

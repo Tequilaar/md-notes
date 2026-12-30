@@ -3,7 +3,7 @@ import { prepareCollect, renderCollect, revealCollected } from './ui-collect.js'
 import { disarm } from './ui-approval.js';
 import { renderDirectory } from './ui-practice.js';
 import { restrictPage, scopeFor } from './ui-blocks.js';
-import { references, linkRow, pinMethods, shortIssues, methods, referenceHints } from './ui-structure.js';
+import { references, linkRow, pinMethods, shortIssues, methods, referenceHints, wholeLabel } from './ui-structure.js';
 import { syncSplit, unseat, leaveSplit, focusCard, markSplit } from './ui-split.js';
 import { closePeek, refreshPeek } from './ui-peek.js';
 import { maskedPage, compareAnswer } from './ui-mask.js';
@@ -121,7 +121,7 @@ function fill(n, p) {
   const it = S.doc.sheet && isItem(p) ? R.own(p) : '';
   let r;
   try { r = R.part(p.raw, { f: S.id, level: p.level, label: it, ins, refs: S.refs, object }); } catch (e) { r = { head: esc(p.title), body: `<p class="def">这一段排版出错，下面是原文：</p><pre>${esc(p.raw)}</pre>` }; console.error(e); }
-  const tools = h('span.tools.no', {}, !view && btn('编辑', () => edit(p.key), 'bare e'), p.level ? btn('批注', () => compose({ unit: p.key }), 'bare') : null,
+  const tools = h('span.tools.no', {}, !view && btn('编辑', () => edit(p.key), 'bare e'), p.level ? btn(wholeLabel(p.key), () => compose({ unit: p.key }), 'bare') : null,
     S.doc.sheet && (it && p.level === 3 || role?.group === '题目') ? btn('＋例题', () => addForm('example', p.key), 'bare e') : null, S.doc.sheet && (p.level === 2 && !S.doc.parts.some(isKind) || role?.group && p.title !== '题目') ? btn('＋条目', () => addForm('item', p.key), 'bare e') : null,
     S.doc.sheet && p.level === 3 && !p.id && CODE.test(p.title) && S.doc.parts.some(isKind) ? btn('＋', e => menu(e.currentTarget, [...KINDS.filter(k => k !== '题目').map(k => item('加' + k, () => addForm('item@' + k, p.key))), item('加题目', () => addForm('example', p.key))]), 'bare e', { title: '往这个题型里加一条', 'aria-haspopup': 'menu' }) : null,
     p.level && !view ? btn('⋯', e => {

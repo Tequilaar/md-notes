@@ -41,15 +41,22 @@ function tidy(e) {                                         /* 拖出了纸的边
   const r = document.caretRangeFromPoint(x, e.clientY);
   if (r && docEl.contains(r.startContainer)) s.extend(r.startContainer, r.startOffset);
 }
-function probe() {
-  if (S.masked) return;
+let lastSelection;
+function probe(fallback = false) {
+  if (S.masked || S.ime) return;
   if (S.live || document.activeElement?.closest('.live-editor')) return hidePop();
   const s = getSelection();
   if (!S.doc || !s.rangeCount || s.isCollapsed) return hidePop();
   const r = s.getRangeAt(0);
-  if (!docEl.contains(r.commonAncestorContainer) || (document.activeElement && document.activeElement.tagName === 'TEXTAREA')) return hidePop();
+  // 搜索框或批注框可能仍有焦点，以实际选区为准。
+  const field = node => inField(node.nodeType === 1 ? node : node.parentElement);
+  if (!docEl.contains(r.commonAncestorContainer) || field(r.startContainer) || field(r.endContainer)) return hidePop();
   const sel = source(r);
   if (!sel) return hidePop();
+  // Esc 只收起浮条。选区没有变时，重复通知不能再把它打开。
+  const key = JSON.stringify([S.id, sel.unit, sel.s, sel.e]);
+  if (fallback && lastSelection === key) return;
+  lastSelection = key;
   const q = [...r.getClientRects()].find(q => q.width > 1 && q.height > 2) || r.getBoundingClientRect();
   showPop(sel, q);
 }
@@ -299,6 +306,7 @@ export { hidePop, probe, compose, homeOf, orphan, restore, copy, setEdit, edit, 
 export function initEditor({on}) {
   on(document, 'mousedown', e => {
     S.down = true;
+    lastSelection = null;
     if (menuEl && !menuEl.contains(e.target) && !onMenuButton(e.target) && !e.target.closest?.('#bar input')) closeMenu();
     if (slim.matches && !toc.hidden && !toc.contains(e.target) && !(e.target.closest && e.target.closest('.tocb'))) showToc(false, true);      /* 盖在正文上的目录：点别处就收起 */
     if (pop.contains(e.target)) { e.preventDefault(); return; }
@@ -313,7 +321,22 @@ export function initEditor({on}) {
     const a = document.activeElement;
     if (a && a.tagName === 'TEXTAREA' && a.dataset.d && !a.closest('.card')?.contains(e.target) && a.closest('.card')) { const k = a.dataset.d; on(document, 'mouseup', () => setTimeout(() => leave(k), S.ime ? 60 : 0), { once: true }); }      /* 松开鼠标再收，不然下面的按钮会从鼠标底下跑掉 */
   }, true);
-  on(document, 'mouseup', e => { S.down = false; if (S.masked) return; tidy(e); if (!pop.contains(e.target) && !(getSelection().isCollapsed && e.target.closest && e.target.closest('#doc') && e.target.closest(ATOM))) setTimeout(probe, 0); });
+  on(window, 'pointercancel', () => { S.down = false; }, true);
+  on(window, 'mouseup', e => {
+    S.down = false;
+    if (S.masked || S.ime || inField(e.target) || e.target === window) return;
+    tidy(e);
+    if (!pop.contains(e.target) && !(getSelection().isCollapsed && e.target.closest?.('#doc') && e.target.closest(ATOM))) setTimeout(probe, 0, true);
+  }, true);
+  // 松手后浏览器才给出选区时补查一次。拖选中、输入框里和已经打开的浮条都不打扰。
+  on(document, 'selectionchange', e => {
+    if (getSelection().isCollapsed) lastSelection = null;
+    else if (!S.down && pop.hidden && !inField(e.target)) probe(true);
+  });
+  on(document, 'keydown', e => {
+    if (e.key !== 'Escape' || pop.hidden || S.ime || composing(e) || !e.target.matches?.('#bar input,#side textarea')) return;
+    e.preventDefault(); e.stopPropagation(); hidePop();  // 先收浮条，保留搜索词和批注草稿
+  }, true);
   on(document, 'keyup', e => { if (e.shiftKey || e.key === 'Shift') probe(); });
   on(document, 'compositionstart', () => { S.ime = true; });
   on(document, 'compositionend', finishComposition);

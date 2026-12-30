@@ -142,6 +142,130 @@ try {
     assert.match(await body('.menu[data-find]'),/例题/);
     assert.doesNotMatch(await ev("document.body.outerHTML"),/单点题/);
   });
+  await scene('整卡批注从右边框引出，保存、折叠和换宽度后仍贴边',async()=>{
+    const root=p('A1-01'), tools=root+' > .hd .tools button';
+    const edge=async()=>{
+      const gap=await ev(`(()=>{
+        const card=${el(root)}.getBoundingClientRect();
+        const line=document.querySelector('#wires path');
+        const a=line.getPointAtLength(0).matrixTransform(line.getScreenCTM());
+        return {dx:a.x-card.right,inside:a.y>card.top && a.y<card.bottom};
+      })()`);
+      assert.ok(Math.abs(gap.dx)<1 && gap.inside,JSON.stringify(gap));
+      assert.equal(await count('#bands i[data-c]'),0);
+    };
+    await click(tools,'批注');
+    await edge();
+    assert.equal(await body('.card.new .who'),'批注整卡');
+    await b.type('整张卡片的备注');await click('.card.new button','保存');
+    await wait(D+'.comments.length===1');
+    assert.equal(await ev(D+'.comments[0].pos.st'),'whole');
+    await edge();
+    await b.go(url); await wait('!!document.querySelector("#wires path")');
+    await edge();
+    await fold('A1-01');await edge();
+    await fold('A1-01');await b.size(1210,910);await sleep(250);await edge();
+    await b.size(800,800);await sleep(200);assert.ok(!await see('#wires'));
+  });
+  await scene('单独选标题或正文中的同一串字，不用按键就能批注到各自位置',async()=>{
+    const k='A1-01', root=p(k), title=root+' > .hd h4', bodyText=root+' > .in > .bd';
+    const first=await comment(title,'有向位移',k,'只说标题');
+    const second=await comment(bodyText,'有向位移',k,'只说正文');
+    await b.go(url);await wait('document.querySelectorAll("#wires path").length===2');
+    for (const [id,sel] of [[first,title],[second,bodyText]]) {
+      assert.ok(await ev(`(()=>{
+        const r=${el(sel)}.getBoundingClientRect();
+        const b=${el('#bands i[data-c="'+id+'"]')}.getBoundingClientRect();
+        const line=${el('#wires path[data-c="'+id+'"]')};
+        const a=line.getPointAtLength(0).matrixTransform(line.getScreenCTM());
+        return b.top+b.height/2>=r.top && b.top+b.height/2<=r.bottom &&
+          a.x>=b.left-1 && a.x<=b.right+1 && Math.abs(a.y-b.bottom)<2;
+      })()`),sel);
+    }
+  },book.replace('位移（displacement）','有向位移（displacement）'));
+  const paragraph=p('A1-01')+' > .in > .bd';
+  const selectBody=()=>ev(`(()=>{
+    const w=document.createTreeWalker(${el(paragraph)},NodeFilter.SHOW_TEXT);
+    let n;while((n=w.nextNode())&&!n.data.includes('相反方向')) {}
+    const start=n.data.indexOf('相反方向');
+    getSelection().setBaseAndExtent(n,start,n,start+4);
+  })()`);
+  await scene('松手后才收到正文选区，也能直接点批注',async()=>{
+    const text='相反方向';
+    await click(paragraph);
+    // 模拟松手检查已经结束后，浏览器才给出最终的文字范围。不派发按键或第二次鼠标事件。
+    await selectBody();
+    await wait('!document.getElementById("pop").hidden');
+    assert.equal(await ev(S+'.sel?.view'),text);
+    await click('#pop button','批注');
+    assert.equal(await ev(S+'.active.data.quote'),text);
+    await click('.card.new button','放弃');
+  });
+  await scene('收录筛掉首条解法，整卡连线仍停在可见解法上方',async()=>{
+    assert.ok(await ev(D+'.structure.valid'));
+    const root=p(example), first=m(example)+'[data-embed-unit*="A1-m2"]', second=m(example)+'[data-embed-unit*="A1-m1"]';
+    await click('#collect-toggle');
+    await click(second+' .collect-badge');await wait('!'+S+'.study.collect.pending');
+    await click('[data-collect-filter="must"]');
+    assert.ok(await count(first+'.collect-out')===1 && !await see(first) && await see(second));
+    await click(root+' > .hd .tools button','批注');
+    await wait('!!document.querySelector("#wires path")');
+    const gap=await ev(`(()=>{
+      const card=${el(root)}.getBoundingClientRect(), end=${el(second)}.getBoundingClientRect().top;
+      const line=document.querySelector('#wires path');
+      const a=line.getPointAtLength(0).matrixTransform(line.getScreenCTM());
+      return {dx:a.x-card.right,dy:a.y-card.top,height:end-card.top};
+    })()`);
+    assert.ok(Math.abs(gap.dx)<1 && gap.dy>0 && gap.dy<gap.height,JSON.stringify(gap));
+  },book.replace('方法：A1-m1','方法：A1-m2,A1-m1').replace('#### A1-02',
+    '##### A1-m2 再检查\n\n核算次数。\n\n#### A1-02').replace('先约定','先核对符号和各段位移。'.repeat(30)+'先约定'));
+  for (const field of ['#bar input','#side textarea']) await scene(field+' 保留焦点时只对正文划词弹出浮条',async()=>{
+    if(field==='#side textarea') await click(p('A1-01')+' > .hd .tools button','批注');
+    await ev(el(field)+'.focus()');await b.type('输入中的字');await ev(el(field)+'.select()');
+    await sleep(100);
+    assert.equal(await ev(el(field)+'.selectionEnd'),5);
+    assert.ok(!await see('#pop'));
+    await ev(el(field)+'.setSelectionRange(0,0)');
+    await selectBody();await sleep(150);
+    assert.ok(await ev('document.activeElement==='+el(field)));
+    assert.ok(await see('#pop'));
+    assert.equal(await ev(S+'.sel?.view'),'相反方向');
+    await key('Escape');
+    assert.ok(!await see('#pop'));
+    assert.equal(await ev(el(field)+'.value'),'输入中的字');
+  });
+  await scene('原位编辑器内选择文字不弹批注浮条',async()=>{
+    await click('#bar .edb');await click(p('A1-01')+' > .hd .m-edit');
+    await b.readyEditor();
+    await ev(el('.live-editor')+'.editor.view.dispatch({selection:{anchor:2,head:6}})');
+    await sleep(120);
+    assert.ok(await ev('!getSelection().isCollapsed'));
+    assert.ok(!await see('#pop'));
+    await click('.live-cancel');
+  });
+  await scene('Esc 收起后同一选区不重弹，换选区仍可批注',async()=>{
+    await selectBody();await wait('!document.getElementById("pop").hidden');
+    await key('Escape');assert.ok(!await see('#pop'));
+    assert.equal(await ev('getSelection().toString()'),'相反方向');
+    await ev('document.dispatchEvent(new Event("selectionchange"))');
+    assert.ok(!await see('#pop'));
+    await ev('getSelection().extend(getSelection().focusNode,getSelection().focusOffset-2)');
+    await wait('!document.getElementById("pop").hidden');
+    assert.equal(await ev(S+'.sel.view'),'相反');
+  });
+  await scene('子元素拦截松手事件也能结束拖选',async()=>{
+    await ev(`(()=>{
+      const target=${el(paragraph)};
+      target.addEventListener('mouseup',e=>e.stopPropagation(),{once:true});
+      for (const type of ['mousedown','mouseup']) target.dispatchEvent(new MouseEvent(type,{bubbles:true}));
+    })()`);
+    assert.equal(await ev(S+'.down'),false);
+    await ev(el(paragraph)+'.dispatchEvent(new MouseEvent("mousedown",{bubbles:true}))');
+    assert.equal(await ev(S+'.down'),true);
+    await ev(el(paragraph)+'.dispatchEvent(new PointerEvent("pointercancel",{bubbles:true}))');
+    assert.equal(await ev(S+'.down'),false);
+    await selectBody();await wait('!document.getElementById("pop").hidden');
+  });
   await scene('题内解法、原位收纳、折叠和跳回',async()=>{
     const host=m(example), answer=p(example+'/解答');
     assert.ok(await see(host+' .bd')); assert.match(await body(host),/通用解法\s*·\s*统一正方向/);
